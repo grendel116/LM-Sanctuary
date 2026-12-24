@@ -5410,6 +5410,7 @@ def run_program(
     recent_step_records: list[tuple[str, str, bool]] = []
     seen_call_outcomes: set[tuple[str, str]] = set()
     notes_since_action = 0
+    premature_end_blocked = False
     seen_note_bodies: set[str] = set()
     zero_novelty_streak = 0
     consecutive_tool_errors = 0
@@ -5975,7 +5976,7 @@ def run_program(
                                     "duration": round(time.monotonic() - t0, 2),
                                 }
 
-                if tc_name in ("apply_patch", "write_file", "edit_file", "delete_file", "move_file", "run_command"):
+                if tc_name in ("apply_patch", "write_file", "edit_file", "delete_file", "move_file"):
                     notes_since_action = 0
                 elif tc_name == "add_coding_note":
                     notes_since_action += 1
@@ -6029,39 +6030,51 @@ def run_program(
                     calls_since_last_note = 0
                     checkpoint_pending_note = False
                     if tc_name == "end_coding":
-                        real_edits_summary = _summarize_real_edits(
-                            _capture_workdir_diff(resolved_workdir, baseline),
-                            tool_call_log,
+                        current_diff = _capture_workdir_diff(resolved_workdir, baseline)
+                        is_readonly_plan = "[PLAN MODE ACTIVE]" in str(task or "")
+                        has_plan_ctx = "ACTIVE IMPLEMENTATION PLAN" in str(task or "") or any(
+                            tc.get("name") == "update_plan_step" for tc in tool_call_log
                         )
-                        try:
-                            parsed_end = json.loads(compacted)
-                            if isinstance(parsed_end, dict):
-                                parsed_end["real_edits"] = real_edits_summary
-                                compacted = json.dumps(parsed_end, ensure_ascii=False)
-                        except Exception:
-                            pass
-                        try:
-                            from sanctuary.tools.journals import compact_coding_whiteboard
-                            compact_coding_whiteboard(
-                                payload.id,
-                                extra_summary=f"Workspace edits: {real_edits_summary}",
-                                session_id=clean_session_id,
+                        if not is_readonly_plan and has_plan_ctx and not current_diff and not premature_end_blocked:
+                            premature_end_blocked = True
+                            compacted = (
+                                "Error: Cannot finalize coding session yet — you have an active implementation plan and zero files have been modified in the workspace. "
+                                "Apply your edit now using apply_patch and run pytest via run_command before calling end_coding."
                             )
-                        except Exception:
-                            pass
-                        for m in messages:
-                            if m.get("role") == "tool" and m.get("name") == "add_coding_note":
-                                m["content"] = "[whiteboard note recorded]"
-                            elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
-                                for tc_obj in m["tool_calls"]:
-                                    fn_obj = tc_obj.get("function") or {}
-                                    if fn_obj.get("name") == "add_coding_note":
-                                        fn_obj["arguments"] = "{}"
-                        compacted += (
-                            f"\n[Coding session finalized. Real workspace edits: {real_edits_summary} "
-                            "Accurately reflect these actual file changes (or lack of changes) in your concise, "
-                            "conversational reply to the user without repeating raw coding notes.]"
-                        )
+                        else:
+                            real_edits_summary = _summarize_real_edits(
+                                current_diff,
+                                tool_call_log,
+                            )
+                            try:
+                                parsed_end = json.loads(compacted)
+                                if isinstance(parsed_end, dict):
+                                    parsed_end["real_edits"] = real_edits_summary
+                                    compacted = json.dumps(parsed_end, ensure_ascii=False)
+                            except Exception:
+                                pass
+                            try:
+                                from sanctuary.tools.journals import compact_coding_whiteboard
+                                compact_coding_whiteboard(
+                                    payload.id,
+                                    extra_summary=f"Workspace edits: {real_edits_summary}",
+                                    session_id=clean_session_id,
+                                )
+                            except Exception:
+                                pass
+                            for m in messages:
+                                if m.get("role") == "tool" and m.get("name") == "add_coding_note":
+                                    m["content"] = "[whiteboard note recorded]"
+                                elif m.get("role") == "assistant" and isinstance(m.get("tool_calls"), list):
+                                    for tc_obj in m["tool_calls"]:
+                                        fn_obj = tc_obj.get("function") or {}
+                                        if fn_obj.get("name") == "add_coding_note":
+                                            fn_obj["arguments"] = "{}"
+                            compacted += (
+                                f"\n[Coding session finalized. Real workspace edits: {real_edits_summary} "
+                                "Accurately reflect these actual file changes (or lack of changes) in your concise, "
+                                "conversational reply to the user without repeating raw coding notes.]"
+                            )
                 elif tc_name != "start_coding":
                     calls_since_last_note += 1
 
