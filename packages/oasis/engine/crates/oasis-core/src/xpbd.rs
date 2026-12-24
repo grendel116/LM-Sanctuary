@@ -4288,22 +4288,24 @@ impl XpbdWorld {
         let pelv_bi = skel.bone_index("Pelvis");
         let chest_w = chest_bi
             .map(|i| {
-                actor_to_world(
-                    actor.actor_pos,
-                    actor.actor_yaw_deg,
-                    actor.actor_scale,
-                    [world_mats[i][12], world_mats[i][13], world_mats[i][14]],
-                )
+                let m = &world_mats[i];
+                let p_actor = [
+                    m[4] * 0.01 + m[8] * 0.12 + m[12],
+                    m[5] * 0.01 + m[9] * 0.12 + m[13],
+                    m[6] * 0.01 + m[10] * 0.12 + m[14],
+                ];
+                actor_to_world(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, p_actor)
             })
             .unwrap_or(col_chest);
         let pelv_w = pelv_bi
             .map(|i| {
-                actor_to_world(
-                    actor.actor_pos,
-                    actor.actor_yaw_deg,
-                    actor.actor_scale,
-                    [world_mats[i][12], world_mats[i][13], world_mats[i][14]],
-                )
+                let m = &world_mats[i];
+                let p_actor = [
+                    m[4] * -0.03 + m[8] * -0.04 + m[12],
+                    m[5] * -0.03 + m[9] * -0.04 + m[13],
+                    m[6] * -0.03 + m[10] * -0.04 + m[14],
+                ];
+                actor_to_world(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, p_actor)
             })
             .unwrap_or(col_pelv);
 
@@ -4345,7 +4347,7 @@ impl XpbdWorld {
             let k_d = 2.0 * zeta * omega;
             for _ in 0..sub_n {
                 for a in 0..3 {
-                    let f = -k_s * off_loc[a] - k_d * vel_loc[a] - acc_l[a] * 0.22;
+                    let f = -k_s * off_loc[a] - k_d * vel_loc[a] - acc_l[a] * 0.52;
                     vel_loc[a] += f * h;
                     off_loc[a] += vel_loc[a] * h;
                     if !vel_loc[a].is_finite() || !off_loc[a].is_finite() {
@@ -4376,10 +4378,10 @@ impl XpbdWorld {
             &mut c_off,
             &mut c_vel,
             chest_w,
-            16.5,
-            0.45,
-            0.014,
-            0.018,
+            11.5,
+            0.28,
+            0.021,
+            0.024,
             jump_chest,
         );
         let (mut prev_pw, mut prev_pv, mut p_off, mut p_vel) = (
@@ -4394,10 +4396,10 @@ impl XpbdWorld {
             &mut p_off,
             &mut p_vel,
             pelv_w,
-            14.5,
-            0.52,
-            0.012,
-            0.014,
+            10.5,
+            0.34,
+            0.019,
+            0.022,
             jump_pelvis,
         );
         jiggle.prev_chest_world = prev_cw;
@@ -4419,16 +4421,16 @@ impl XpbdWorld {
             .clamp(0.0, 1.0);
         let w_l = ctx.body_morphs.get("large").copied().unwrap_or(0.0).clamp(0.0, 1.0);
         let w_m = ctx.body_morphs.get("muscular").copied().unwrap_or(0.0).clamp(0.0, 1.0);
-        let cloth_mult = if ctx.wearing_cloth { 0.58 } else { 1.0 };
+        let cloth_mult = if ctx.wearing_cloth { 0.85 } else { 1.0 };
         let chest_amp = (0.16 + 0.84 * w_f + 0.32 * w_l + 0.14 * w_m).clamp(0.0, 1.25) * cloth_mult;
         let pelv_amp = (0.22 + 0.52 * w_f + 0.42 * w_l).clamp(0.0, 1.20) * cloth_mult;
 
         let chest_center = chest_bi
-            .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] + 0.13, skel.rest_world_pos[i][2] + 0.12])
-            .unwrap_or([0.0, 1.36, 0.10]);
+            .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] + 0.01, skel.rest_world_pos[i][2] + 0.12])
+            .unwrap_or([0.0, 1.24, 0.10]);
         let pelv_center = pelv_bi
-            .map(|i| skel.rest_world_pos[i])
-            .unwrap_or([0.0, 0.97, 0.01]);
+            .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] - 0.03, skel.rest_world_pos[i][2] - 0.04])
+            .unwrap_or([0.0, 0.94, -0.03]);
         if MAX_BONES > 126 {
             palette[126] = [
                 c_off[0], c_off[1], c_off[2], chest_amp,

@@ -27,7 +27,7 @@ data:
       diffuse_map: textures/actors/humanoid/outfits/sebile_pearl_bikini.png
       use_skin_pigment: false
   cloth_sim:
-    enabled: true
+    enabled: false
     pin_mode: bone_weight
     pin_threshold: 0.99
     structural_compliance: 0.000001

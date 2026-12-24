@@ -1452,6 +1452,8 @@ pub enum ResolvedRecordData {
         hide_slots: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cloth_sim: Option<ClothSimConfig>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        jiggle_enabled: Option<bool>,
     },
     Prefab {
         #[serde(default)]

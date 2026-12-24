@@ -2598,7 +2598,14 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             draw_pal_off = -1.0;
                         }
                     }
-                    let rough_floor_packed = if !is_socket_att && part_name == "body" {
+                    let actor_body_jiggle_allowed = !ent.equipped_apparel.values().any(|s| {
+                        matches!(
+                            s.slot.as_str(),
+                            "upper_body" | "lower_body" | "outfit" | "swimwear" | "torso" | "waist_wrap"
+                        ) && (s.jiggle_enabled == Some(false)
+                            || s.cloth_sim.as_ref().is_some_and(|c| c.enabled))
+                    });
+                    let rough_floor_packed = if !is_socket_att && part_name == "body" && actor_body_jiggle_allowed {
                         -0.24
                     } else {
                         0.24
@@ -2804,7 +2811,16 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             slot.slot.as_str(),
                             "head" | "hat" | "cap" | "helmet" | "hood"
                         );
-                        let enable_jiggle = !used_dynamic_cloth
+                        let actor_body_jiggle_allowed = !ent.equipped_apparel.values().any(|s| {
+                            matches!(
+                                s.slot.as_str(),
+                                "upper_body" | "lower_body" | "outfit" | "swimwear" | "torso" | "waist_wrap"
+                            ) && (s.jiggle_enabled == Some(false)
+                                || s.cloth_sim.as_ref().is_some_and(|c| c.enabled))
+                        });
+                        let enable_jiggle = actor_body_jiggle_allowed
+                            && slot.jiggle_enabled != Some(false)
+                            && !used_dynamic_cloth
                             && !is_socket_apparel
                             && matches!(
                                 slot.slot.as_str(),

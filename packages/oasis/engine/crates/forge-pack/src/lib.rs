@@ -1453,6 +1453,7 @@ pub fn compile_plugins(
                 worn_mesh_path,
                 hide_slots,
                 cloth_sim,
+                jiggle_enabled: _,
                 activators: _,
                 parts,
                 collision_flags,
@@ -2812,7 +2813,7 @@ pub fn export_schema_json() -> serde_json::Value {
                     "monster_id", "interval_range_s", "max_alive", "spawn_zone", "aggro_companions"
                 ]
             },
-            "Item": ["apparel_slot", "worn_mesh_path", "hide_slots", "cloth_sim"],
+            "Item": ["apparel_slot", "worn_mesh_path", "hide_slots", "cloth_sim", "jiggle_enabled"],
             "Actor": [
                 "scale",
                 "body_morphs",

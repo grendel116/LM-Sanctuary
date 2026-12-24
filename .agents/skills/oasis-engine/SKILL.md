@@ -17,6 +17,7 @@ Canonical docs (read only what the task needs):
 - **Git forensics first:** When an asset, mesh, or record is missing, reverted, or wrong, run `git log -n 5 --stat --follow -- <path>` (and `git log -n 5 --stat --since="2 days ago"`) before rebuilding or guessing—files may have moved in a recent reorganization.
 - **Generic engine only:** Zero hardcoded plugin IDs in Rust crates. Tests under `tests/oasis/` use self-contained synthetic fixtures only.
 - **Inspect first:** Run `python -m oasis.cli inspect --form "<ns:id>"` (or `list-forms`) before editing. Repair broken `.glb` assets in place instead of reverting unless asked.
+- **Garment-to-body jiggle inheritance:** Any body-covering garment with `jiggle_enabled: false` (e.g., rigid armor or compression suits) or `cloth_sim.enabled: true` automatically suppresses shader jiggle on both the garment and the underlying body. Skin-tight `body_shell_*` outfits that should move with the body keep `cloth_sim.enabled: false` (and `jiggle_enabled` omitted or `true`).
 - **Conserve elements:** Every `Item` part `material_mg` obeys `delta_mg == 0` across planetary pools (`core.oesm/elements.yaml`).
 
 ## Fast Path (`python -m oasis.cli` / `oasis_engine` MCP)

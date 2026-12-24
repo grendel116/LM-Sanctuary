@@ -125,12 +125,12 @@ fn eval_body_shader_jiggle(rest_pos: vec3<f32>, base: u32) -> vec3<f32> {
   let pelv_c = jm[3].xyz;
 
   let dc = rest_pos - chest_c;
-  let chest_r = length(vec3<f32>(dc.x * 0.85, dc.y * 1.10, dc.z * 0.90));
-  let chest_w = smoothstep(0.24, 0.06, chest_r) * smoothstep(-0.02, 0.08, dc.z + 0.06);
+  let chest_r = length(vec3<f32>(dc.x * 0.80, dc.y * 1.00, dc.z * 0.85));
+  let chest_w = smoothstep(0.28, 0.06, chest_r) * smoothstep(-0.04, 0.06, dc.z + 0.08);
 
   let dp = rest_pos - pelv_c;
-  let pelv_r = length(vec3<f32>(dp.x * 0.80, dp.y * 1.05, dp.z * 0.90));
-  let pelv_w = smoothstep(0.26, 0.07, pelv_r) * (1.0 - smoothstep(0.18, 0.30, abs(dp.y)));
+  let pelv_r = length(vec3<f32>(dp.x * 0.75, dp.y * 0.95, dp.z * 0.85));
+  let pelv_w = smoothstep(0.32, 0.07, pelv_r) * (1.0 - smoothstep(0.20, 0.34, abs(dp.y)));
 
   let limb_pin = 1.0 - smoothstep(0.24, 0.34, abs(rest_pos.x));
   let neck_pin = smoothstep(1.52, 1.44, rest_pos.y);

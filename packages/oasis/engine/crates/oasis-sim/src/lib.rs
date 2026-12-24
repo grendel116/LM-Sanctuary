@@ -438,6 +438,8 @@ pub struct EquippedApparelSlot {
     pub hide_slots: Vec<String>,
     #[serde(default)]
     pub cloth_sim: Option<oasis_core::records::ClothSimConfig>,
+    #[serde(default)]
+    pub jiggle_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -459,6 +461,8 @@ pub struct ApparelCatalogEntry {
     pub hide_slots: Vec<String>,
     #[serde(default)]
     pub cloth_sim: Option<oasis_core::records::ClothSimConfig>,
+    #[serde(default)]
+    pub jiggle_enabled: Option<bool>,
 }
 
 impl ApparelCatalogEntry {
@@ -476,6 +480,7 @@ impl ApparelCatalogEntry {
             emissive_map: self.emissive_map.clone(),
             hide_slots: self.hide_slots.clone(),
             cloth_sim: self.cloth_sim.clone(),
+            jiggle_enabled: self.jiggle_enabled,
         }
     }
 }
@@ -1355,6 +1360,7 @@ impl SimWorld {
                     worn_mesh_path,
                     hide_slots,
                     cloth_sim,
+                    jiggle_enabled,
                     ..
                 } = &rec.data
                 {
@@ -1393,6 +1399,7 @@ impl SimWorld {
                                     emissive_map,
                                     hide_slots: hide_slots.clone(),
                                     cloth_sim: cloth_sim.clone(),
+                                    jiggle_enabled: *jiggle_enabled,
                                 },
                             );
                         }
@@ -4341,6 +4348,7 @@ fn on_wardrobe(ctx) {
                 emissive_map: None,
                 hide_slots: vec!["footwear".to_string()],
                 cloth_sim: None,
+                jiggle_enabled: None,
             },
         );
         let hidden = hidden_body_mesh_slots(&equipped);
@@ -4368,6 +4376,7 @@ fn on_wardrobe(ctx) {
                 emissive_map: None,
                 hide_slots: vec![],
                 cloth_sim: None,
+                jiggle_enabled: None,
             },
         );
         let hidden_head = hidden_body_mesh_slots(&head_eq);
@@ -4393,6 +4402,7 @@ fn on_wardrobe(ctx) {
                 emissive_map: None,
                 hide_slots: vec![],
                 cloth_sim: None,
+                jiggle_enabled: None,
             },
         );
         let hidden_wrap = hidden_body_mesh_slots(&wrap_eq);

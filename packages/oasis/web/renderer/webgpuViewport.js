@@ -1757,7 +1757,13 @@ function buildActorBodyMeshDraw({
       part === 'body' && jiggleKey
         ? { key: jiggleKey, morphs, animEval, skel: skeletonDef }
         : null,
-    enableBodyJiggle: part === 'body',
+    enableBodyJiggle: part === 'body' && !(actorRec?.data?.starting_outfit || []).some((iid) => {
+      const ir = byId?.get?.(iid);
+      if (!ir || ir.record_type !== 'Item' || ir.deleted || ir.disabled) return false;
+      const sl = String(ir.data?.apparel_slot || 'outfit').trim() || 'outfit';
+      const isCover = sl === 'upper_body' || sl === 'lower_body' || sl === 'outfit' || sl === 'swimwear' || sl === 'torso' || sl === 'waist_wrap';
+      return isCover && (ir.data?.jiggle_enabled === false || Boolean(ir.data?.cloth_sim?.enabled));
+    }),
     albedo: isGhost
       ? [0.58, 0.86, 1.0]
       : isSel
@@ -1923,6 +1929,7 @@ function collectStartingOutfitDraws(
       (p) => Number(p?.material_mg?.Ex || 0) > 0 || Number(p?.surface_coat_mg?.Ex || 0) > 0
     );
     const itemClothEnabled = Boolean(itemRec.data?.cloth_sim?.enabled);
+    const itemJiggleDisabled = itemRec.data?.jiggle_enabled === false || itemClothEnabled;
     outBySlot.set(slot, {
       ...(refId !== undefined ? { refId } : {}),
       ...(editorId !== undefined ? { editorId } : {}),
@@ -1938,7 +1945,7 @@ function collectStartingOutfitDraws(
       animEval,
       skeletonDef,
       yamlClothSim: itemRec.data?.cloth_sim || null,
-      enableBodyJiggle: !itemClothEnabled && (
+      enableBodyJiggle: !itemJiggleDisabled && (
         slot === 'upper_body' || slot === 'lower_body' || slot === 'outfit' || slot === 'swimwear' || slot === 'torso' || slot === 'waist_wrap'
       ),
       albedo: isGhost
@@ -3585,18 +3592,23 @@ export function mountWebGpuViewport(
         const bones = skel?.bones || [];
         let chestIdx = meta.animEval?.nameToIdx?.get('Chest');
         let pelvIdx = meta.animEval?.nameToIdx?.get('Pelvis');
-        let chestP = [0, 1.32, 0.05];
-        let pelvP = [0, 0.96, 0.01];
+        let chestP = [0, 1.24, 0.10];
+        let pelvP = [0, 0.94, -0.03];
         if (meta.animEval?.worldMats && chestIdx !== undefined && meta.animEval.worldMats[chestIdx]) {
           const cm = meta.animEval.worldMats[chestIdx];
-          chestP = [cm[12], cm[13] + 0.12, cm[14] + 0.10];
-        } else {
-          const cBone = bones.find((b) => b.name === 'Chest');
-          if (cBone) chestP = [0, 1.34, 0.08];
+          chestP = [
+            cm[0] * 0.0 + cm[4] * 0.01 + cm[8] * 0.12 + cm[12],
+            cm[1] * 0.0 + cm[5] * 0.01 + cm[9] * 0.12 + cm[13],
+            cm[2] * 0.0 + cm[6] * 0.01 + cm[10] * 0.12 + cm[14],
+          ];
         }
         if (meta.animEval?.worldMats && pelvIdx !== undefined && meta.animEval.worldMats[pelvIdx]) {
           const pm = meta.animEval.worldMats[pelvIdx];
-          pelvP = [pm[12], pm[13], pm[14]];
+          pelvP = [
+            pm[0] * 0.0 + pm[4] * -0.03 + pm[8] * -0.04 + pm[12],
+            pm[1] * 0.0 + pm[5] * -0.03 + pm[9] * -0.04 + pm[13],
+            pm[2] * 0.0 + pm[6] * -0.03 + pm[10] * -0.04 + pm[14],
+          ];
         }
         let stJ = previewJiggleMap.get(meta.key);
         const dt = Math.min(0.04, Math.max(0.001, dtSec || 1 / 60));
@@ -3620,7 +3632,7 @@ export function mountWebGpuViewport(
             const acc = [ax, ay, az];
             for (let s = 0; s < 2; s += 1) {
               for (let a = 0; a < 3; a += 1) {
-                const f = -kS * off[a] - kD * vl[a] - acc[a] * 0.22;
+                const f = -kS * off[a] - kD * vl[a] - acc[a] * 0.52;
                 vl[a] += f * h;
                 off[a] += vl[a] * h;
                 if (!Number.isFinite(off[a]) || !Number.isFinite(vl[a])) { off[a] = 0; vl[a] = 0; }
@@ -3630,8 +3642,8 @@ export function mountWebGpuViewport(
             off[1] = Math.max(-maxY, Math.min(maxY, off[1]));
             off[2] = Math.max(-maxXz, Math.min(maxXz, off[2]));
           };
-          stepSpring(stJ.pc, stJ.vc, stJ.oc, stJ.vlc, chestP, 16.5, 0.45, 0.014, 0.018);
-          stepSpring(stJ.pp, stJ.vp, stJ.op, stJ.vlp, pelvP, 14.5, 0.52, 0.012, 0.014);
+          stepSpring(stJ.pc, stJ.vc, stJ.oc, stJ.vlc, chestP, 11.5, 0.28, 0.021, 0.024);
+          stepSpring(stJ.pp, stJ.vp, stJ.op, stJ.vlp, pelvP, 10.5, 0.34, 0.019, 0.022);
         }
         const wf = Math.max(0, Math.min(1, Number(meta.morphs?.female || 0)));
         const wl = Math.max(0, Math.min(1, Number(meta.morphs?.large || 0)));
@@ -3641,8 +3653,8 @@ export function mountWebGpuViewport(
         const o = (baseOffset + 126) * 16;
         paletteStaging[o + 0] = stJ.oc[0]; paletteStaging[o + 1] = stJ.oc[1]; paletteStaging[o + 2] = stJ.oc[2]; paletteStaging[o + 3] = cAmp;
         paletteStaging[o + 4] = stJ.op[0]; paletteStaging[o + 5] = stJ.op[1]; paletteStaging[o + 6] = stJ.op[2]; paletteStaging[o + 7] = pAmp;
-        paletteStaging[o + 8] = chestP[0]; paletteStaging[o + 9] = chestP[1]; paletteStaging[o + 10] = chestP[2]; paletteStaging[o + 11] = 1.0;
-        paletteStaging[o + 12] = pelvP[0]; paletteStaging[o + 13] = pelvP[1]; paletteStaging[o + 14] = pelvP[2]; paletteStaging[o + 15] = 1.0;
+        paletteStaging[o + 8] = 0.0; paletteStaging[o + 9] = 1.24; paletteStaging[o + 10] = 0.10; paletteStaging[o + 11] = 1.0;
+        paletteStaging[o + 12] = 0.0; paletteStaging[o + 13] = 0.94; paletteStaging[o + 14] = -0.03; paletteStaging[o + 15] = 1.0;
       };
       const capsuleBuf = device.createBuffer({ size: 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const postUniformBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
