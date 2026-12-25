@@ -1976,9 +1976,9 @@ function collectStartingOutfitDraws(
 function resolvePostureClipName(posture) {
   switch (String(posture || 'standing')) {
     case 'sitting_poolside':
-      return 'sit_poolside';
+      return 'sit_idle';
     case 'sitting_lounge':
-      return 'sit_lounge';
+      return 'sit_idle';
     case 'grooving':
       return 'groove_dance';
     case 'warming_hands':

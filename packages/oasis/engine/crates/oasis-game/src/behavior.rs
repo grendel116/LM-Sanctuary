@@ -435,6 +435,9 @@ fn is_entity_in_water(world: &SimWorld, entity: &SimEntity) -> bool {
     if entity.posture.starts_with("wading") {
         return true;
     }
+    if entity.posture.starts_with("sitting") {
+        return false;
+    }
     if let Some(wp) = &world.cell.water_pool {
         let hx = wp.size[0] * 0.5;
         let hz = wp.size[2] * 0.5;

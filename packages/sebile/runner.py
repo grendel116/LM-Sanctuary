@@ -1582,7 +1582,7 @@ class BaseProgramRunner:
                         f"Final persona render follow-up failed with local status {response.status_code}"
                     )
                 choice_msg = response.json()["choices"][0]["message"]
-            rendered = str(choice_msg.get("content") or "").strip()
+            rendered = re.sub(r"<tool_context>[\s\S]*?</tool_context>", "", str(choice_msg.get("content") or ""), flags=re.IGNORECASE).strip()
             cleaned = self._sanitize_thinking_tags(rendered) or facts
             if last_assistant_text and cleaned.strip() == last_assistant_text.strip():
                 return facts
@@ -6044,10 +6044,22 @@ def run_program(
                                     "duration": round(time.monotonic() - t0, 2),
                                 }
 
+                if tc_name == "run_command" and not compacted.startswith("Error:"):
+                    _cmd_str = str((tc_args or {}).get("command") or "").lower()
+                    if any(k in _cmd_str for k in ("forge-pack", "build", "pytest", "node --test")):
+                        compacted += (
+                            "\n\n[harness notice: Command succeeded. If this completes a plan step, "
+                            "mark it done via `update_plan_step` now — or call `end_coding` if all steps are complete.]"
+                        )
+
                 if tc_name in ("apply_patch", "write_file", "edit_file", "delete_file", "move_file"):
                     notes_since_action = 0
                     if not compacted.startswith("Error:"):
                         force_post_action_compact = True
+                        compacted += (
+                            "\n\n[harness notice: Edit succeeded. If this completes a plan step, "
+                            "mark it done via `update_plan_step` now — or call `end_coding` if all steps are complete.]"
+                        )
                 elif tc_name == "update_plan_step" and str((tc_args or {}).get("status") or "").lower() in ("done", "completed"):
                     if not compacted.startswith("Error:"):
                         force_post_action_compact = True
@@ -6191,6 +6203,35 @@ def run_program(
                     "duration_ms": int((time.monotonic() - t0) * 1000),
                 }
                 tool_call_log.append(log_entry)
+                if tc_name == "start_coding" or any(t.get("name") == "start_coding" for t in tool_call_log):
+                    try:
+                        from shell.paths import LOGS_DIR
+                        _asst_text = ""
+                        _asst_reasoning = ""
+                        for _m in reversed(messages):
+                            if _m.get("role") == "assistant":
+                                _asst_text = str(_m.get("content") or "")[:1200]
+                                _asst_reasoning = str(_m.get("reasoning_content") or "")[:1200]
+                                break
+                        _trace_row = {
+                            "iso_ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                            "session_id": getattr(ctx, "session_id", ""),
+                            "program_id": getattr(ctx, "program_id", ""),
+                            "iteration": iterations,
+                            "name": tc_name,
+                            "args": dict(tc_args),
+                            "ok": log_entry["ok"],
+                            "duration_ms": log_entry["duration_ms"],
+                            "assistant_text": _asst_text,
+                            "reasoning": _asst_reasoning,
+                            "output": compacted[:1200],
+                        }
+                        _trace_path = Path(LOGS_DIR) / "sebile_coding_turns.jsonl"
+                        _trace_path.parent.mkdir(parents=True, exist_ok=True)
+                        with _trace_path.open("a", encoding="utf-8") as _tf:
+                            _tf.write(json.dumps(_trace_row, ensure_ascii=False) + "\n")
+                    except Exception:
+                        pass
                 if callable(on_tool_call):
                     on_tool_call(dict(log_entry))
 
