@@ -4521,7 +4521,10 @@ export function mountWebGpuViewport(
         hud.hidden = st.showViewportHud === false;
         hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Plane: ${Number(st.activePlane) || 0}${st.hideAbovePlane ? ' (hide above)' : ''} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
         } catch (err) {
-          if (!destroyed) hud.textContent = `WebGPU Error: ${err?.message || String(err)}`;
+          if (!destroyed) {
+            hud.textContent = `WebGPU Error: ${err?.message || String(err)}`;
+            deviceLost = true;
+          }
         }
         if (!destroyed && !deviceLost) {
           rafId = globalThis.requestAnimationFrame?.(renderFrame);
@@ -4529,7 +4532,10 @@ export function mountWebGpuViewport(
       };
       rafId = globalThis.requestAnimationFrame?.(renderFrame);
     } catch (err) {
-      if (!destroyed) hud.textContent = `WebGPU Error: ${err.message}`;
+      if (!destroyed) {
+        hud.textContent = `WebGPU Error: ${err.message}`;
+        deviceLost = true;
+      }
     }
   })();
 
@@ -4539,6 +4545,7 @@ export function mountWebGpuViewport(
       destroyed = true;
       resizeObserver?.disconnect?.();
       if (rafId != null) globalThis.cancelAnimationFrame?.(rafId);
+      rafId = null;
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
