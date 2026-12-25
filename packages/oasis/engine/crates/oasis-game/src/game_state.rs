@@ -15,8 +15,8 @@ use oasis_core::records::{
 use oasis_core::skeleton::{
     apply_directional_lean, apply_foot_ik_detailed, apply_foot_ik_locked, apply_look_at_ik, apply_look_at_ik_with_spine,
     apply_tdm_headtrack, is_left_arm_bone, is_upper_body_bone, mat4_from_trs, mat4_identity, mat4_mul, quat_from_euler_xyz_deg,
-    quat_mul, quat_normalize, quat_rotate_vec3, AnimEvalContext, AnimGraphPlayer, AnimationClip,
-    CompiledSkeleton, Mat4, MeleeAttackKind, Quat, ReplacerRulesFile, SkeletonDef, MAX_BONES,
+    quat_from_mat4, quat_mul, quat_normalize, quat_rotate_vec3, quat_slerp, AnimEvalContext, AnimGraphPlayer, AnimationClip,
+    CompiledSkeleton, Mat4, MeleeAttackKind, ReplacerRulesFile, SkeletonDef, MAX_BONES,
 };
 use oasis_core::texture_gen::decode_png_rgba8;
 use oasis_core::vfs::OasisVfs;
@@ -37,6 +37,32 @@ const GRAB_MIN_REACH_M: f32 = 0.8;
 const GRAB_MAX_REACH_M: f32 = 2.4;
 
 const HEAVY_WEAPON_MASS_KG: f32 = 3.5;
+
+fn stone_door_jamb_boxes(pos: [f32; 3], yaw_deg: f32, s: f32) -> [([f32; 3], [f32; 3]); 2] {
+    let yaw_q = oasis_core::records::collision::yaw_quadrant(yaw_deg);
+    let mut half = [0.20 * s, 1.59 * s, 0.21 * s];
+    if yaw_q % 2 == 1 {
+        half.swap(0, 2);
+    }
+    [-1.05f32, 1.05].map(|side| {
+        let mut center = [pos[0], pos[1] + 1.59 * s, pos[2]];
+        if yaw_q % 2 == 1 {
+            center[2] += side * s;
+        } else {
+            center[0] += side * s;
+        }
+        (center, half)
+    })
+}
+
+fn stone_door_leaf_box(pos: [f32; 3], yaw_deg: f32, s: f32) -> ([f32; 3], [f32; 3]) {
+    let yaw_q = oasis_core::records::collision::yaw_quadrant(yaw_deg);
+    let mut half = [0.92 * s, 1.59 * s, 0.21 * s];
+    if yaw_q % 2 == 1 {
+        half.swap(0, 2);
+    }
+    ([pos[0], pos[1] + 1.59 * s, pos[2]], half)
+}
 
 fn resolve_placed_collider(collider: &PlacedCollider) -> ([f32; 3], [f32; 4], XpbdShape) {
     let def = collider.definition;
@@ -211,15 +237,15 @@ impl EquippedWeapon {
 
     pub fn hold_clip_name(&self) -> &'static str {
         if self.class == WeaponClass::Bow {
-            return "bow_carry";
+            return "bow_idle";
         }
         if self.is_heavy() {
-            return "sword_idle";
+            return "combat_idle_2h";
         }
         match self.class {
-            WeaponClass::Short => "sword_idle",
-            WeaponClass::Long => "sword_idle",
-            WeaponClass::Bow => "bow_carry",
+            WeaponClass::Short => "combat_idle_1h",
+            WeaponClass::Long => "combat_idle_2h",
+            WeaponClass::Bow => "bow_idle",
             WeaponClass::Shield => "idle_shield_loop",
         }
     }
@@ -230,6 +256,42 @@ pub enum EquipHand {
     Left,
     Right,
     TwoHand,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerAttackDir {
+    Standing,
+    Forward,
+    Backward,
+    Left,
+    Right,
+    Sprint,
+}
+
+impl PowerAttackDir {
+    pub fn from_inputs(sprinting: bool, fwd: f32, strafe: f32) -> Self {
+        if sprinting {
+            Self::Sprint
+        } else if fwd > 0.3 {
+            Self::Forward
+        } else if fwd < -0.3 {
+            Self::Backward
+        } else if strafe < -0.3 {
+            Self::Left
+        } else if strafe > 0.3 {
+            Self::Right
+        } else {
+            Self::Standing
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BowDrawPhase {
+    Idle,
+    Drawing,
+    Holding,
+    Releasing,
 }
 
 #[derive(Debug, Clone)]
@@ -495,7 +557,10 @@ pub struct TdmState {
     pub was_moving: bool,
     pub was_grounded: bool,
     pub was_sprinting_or_running: bool,
-    pub swing_combo_alt: bool,
+    pub combo_step_r: u8,
+    pub combo_step_l: u8,
+    pub combo_step_2h: u8,
+    pub combo_window_s: f32,
     pub swing_total_s: f32,
     pub bow_aim_pitch_rad: f32,
     pub bow_aim_weight: f32,
@@ -520,7 +585,10 @@ impl Default for TdmState {
             was_moving: false,
             was_grounded: true,
             was_sprinting_or_running: false,
-            swing_combo_alt: false,
+            combo_step_r: 0,
+            combo_step_l: 0,
+            combo_step_2h: 0,
+            combo_window_s: 0.0,
             swing_total_s: 0.55,
             bow_aim_pitch_rad: 0.0,
             bow_aim_weight: 0.0,
@@ -667,6 +735,8 @@ pub struct GameSession {
     pub wade_prev_pos: [f32; 3],
     pub wade_timer_s: f32,
     pub actor_wade_states: BTreeMap<String, ActorWadeState>,
+    pub actor_water_ripple: BTreeMap<String, f32>,
+    actor_prev_world_pos: BTreeMap<String, [f32; 3]>,
     pub active_seat_y: BTreeMap<String, f32>,
     pub active_seat_yaw_deg: BTreeMap<String, f32>,
     pub cloth_morph_key_buf: String,
@@ -684,10 +754,12 @@ pub struct GameSession {
     pub swing_weapon_mass_kg: f32,
     pub active_swing_kind: MeleeAttackKind,
     pub active_swing_hand: EquipHand,
-    pub swing_combo_lh_alt: bool,
-    pub sword_combo_step: u8,
-    pub sword_combo_window_s: f32,
-    pub sword_combo_queued: bool,
+    pub active_swing_is_bash: bool,
+    pub power_attack_dir: PowerAttackDir,
+    pub melee_queued: Option<(EquipHand, bool)>,
+    pub bow_phase: BowDrawPhase,
+    pub bow_draw_s: f32,
+    pub bow_cancelled_wait_release: bool,
     pub block_weight: f32,
     pub bump_cooldown_s: f32,
     pub last_impact_vy: f32,
@@ -737,7 +809,7 @@ pub fn actor_visual_scale(ent: &oasis_sim::SimEntity) -> f32 {
                 .copied()
                 .unwrap_or(0.0)
                 .clamp(0.0, 1.0);
-            let base_h = 1.837 - 0.032 * fem;
+            let base_h = 1.803 - 0.101 * fem;
             return ent.scale * (ent.dimensions_m[1] / base_h).clamp(0.5, 1.5);
         }
     }
@@ -1400,23 +1472,16 @@ impl GameSession {
                     half_height: 0.52 * ent.scale,
                 });
             } else if ent.base_editor_id == "sanctuary:object_stone_door" {
-                let p = ent.position;
-                let s = ent.scale;
                 // Flanking stone jambs always block; the gate leaves block only
                 // while the door is shut. Toggling [E] swings the leaves and
                 // lets the player walk straight through the doorway — the
                 // opening is a collision change, not a teleport.
-                for sx in [-1.05f32, 1.05] {
-                    xpbd.static_obstacles.push(StaticObstacle::Box {
-                        center: [p[0] + sx * s, p[1] + 1.55 * s, p[2]],
-                        half: [0.20 * s, 1.55 * s, 0.21 * s],
-                    });
+                for (center, half) in stone_door_jamb_boxes(ent.position, ent.rotation_deg[1], ent.scale) {
+                    xpbd.static_obstacles.push(StaticObstacle::Box { center, half });
                 }
                 if !ent.state_open {
-                    xpbd.static_obstacles.push(StaticObstacle::Box {
-                        center: [p[0], p[1] + 1.50 * s, p[2]],
-                        half: [0.92 * s, 1.50 * s, 0.14 * s],
-                    });
+                    let (center, half) = stone_door_leaf_box(ent.position, ent.rotation_deg[1], ent.scale);
+                    xpbd.static_obstacles.push(StaticObstacle::Box { center, half });
                 }
             } else if (ent.kind == "Object" || ent.kind.starts_with("Prefab:"))
                 && oasis_core::records::collision::blocks_nav(ent.collision_flags, ent.state_open)
@@ -1574,6 +1639,8 @@ impl GameSession {
             wade_prev_pos: [0.0; 3],
             wade_timer_s: 0.0,
             actor_wade_states,
+            actor_water_ripple: BTreeMap::new(),
+            actor_prev_world_pos: BTreeMap::new(),
             active_seat_y,
             active_seat_yaw_deg: BTreeMap::new(),
             cloth_morph_key_buf: String::with_capacity(64),
@@ -1589,10 +1656,12 @@ impl GameSession {
             swing_weapon_mass_kg: 2.0,
             active_swing_kind: MeleeAttackKind::SwipeRight,
             active_swing_hand: EquipHand::Right,
-            swing_combo_lh_alt: false,
-            sword_combo_step: 0,
-            sword_combo_window_s: 0.0,
-            sword_combo_queued: false,
+            active_swing_is_bash: false,
+            power_attack_dir: PowerAttackDir::Standing,
+            melee_queued: None,
+            bow_phase: BowDrawPhase::Idle,
+            bow_draw_s: 0.0,
+            bow_cancelled_wait_release: false,
             block_weight: 0.0,
             bump_cooldown_s: 0.0,
             last_impact_vy: 0.0,
@@ -1734,6 +1803,125 @@ impl GameSession {
         let _ = self.audio.transition_to(self.world.cell.soundscape.as_deref());
         self.status_flash = Some(("Reloaded world.opak".to_string(), 1.8));
         Ok(self.world.cell.cell_editor_id.clone())
+    }
+
+    fn reset_melee_combo(&mut self) {
+        self.tdm.combo_step_r = 0;
+        self.tdm.combo_step_l = 0;
+        self.tdm.combo_step_2h = 0;
+        self.tdm.combo_window_s = 0.0;
+    }
+
+    fn equipped_weapon_for_hand(&self, hand: EquipHand) -> Option<EquippedWeapon> {
+        match hand {
+            EquipHand::TwoHand => self.hands.two_handed.clone(),
+            EquipHand::Left => match &self.hands.left {
+                Some(HandItem::Weapon(w)) if !w.is_shield() => Some(w.clone()),
+                _ => None,
+            },
+            EquipHand::Right => match &self.hands.right {
+                Some(HandItem::Weapon(w)) if !w.is_shield() => Some(w.clone()),
+                _ => None,
+            },
+        }
+    }
+
+    fn start_melee_swing(
+        &mut self,
+        hand: EquipHand,
+        eq: &EquippedWeapon,
+        wants_power: bool,
+        p_dir: PowerAttackDir,
+        _was_chained: bool,
+    ) {
+        let stam_cost = if eq.is_heavy() { 28.0 } else { 22.0 };
+        let actual_power = wants_power && self.world.player_sp > 0.5;
+        if actual_power {
+            self.world.player_sp = (self.world.player_sp - stam_cost).max(0.0);
+            self.world.player_sp_regen_delay_s = 0.70;
+        }
+        self.swing_is_heavy = actual_power;
+        self.active_swing_is_bash = false;
+        self.power_attack_dir = if actual_power {
+            p_dir
+        } else {
+            PowerAttackDir::Standing
+        };
+        self.melee_queued = None;
+        self.swing_weapon_mass_kg = eq.mass_kg;
+        self.active_swing_hand = hand;
+
+        let (clip_name, kind, base_speed) = if eq.is_heavy() || hand == EquipHand::TwoHand {
+            let step = self.tdm.combo_step_2h;
+            self.tdm.combo_step_2h = (step + 1) % 2;
+            if step == 1 {
+                ("attack_2h_rev", MeleeAttackKind::SwipeLeft, 1.0_f32)
+            } else {
+                ("attack_2h", MeleeAttackKind::SwipeRight, 1.0_f32)
+            }
+        } else if hand == EquipHand::Left {
+            let step = self.tdm.combo_step_l;
+            self.tdm.combo_step_l = (step + 1) % 2;
+            if step == 1 {
+                ("attack_1h_l_2", MeleeAttackKind::SwipeRight, 1.48_f32)
+            } else {
+                ("attack_1h_l", MeleeAttackKind::SwipeLeft, 1.32_f32)
+            }
+        } else {
+            let step = self.tdm.combo_step_r;
+            self.tdm.combo_step_r = (step + 1) % 2;
+            if step == 1 {
+                ("attack_1h_r_2", MeleeAttackKind::SwipeLeft, 1.48_f32)
+            } else {
+                ("attack_1h_r", MeleeAttackKind::SwipeRight, 1.32_f32)
+            }
+        };
+
+        let anim_speed = if actual_power {
+            if matches!(clip_name, "attack_1h_r_2" | "attack_1h_l_2") {
+                0.95_f32
+            } else {
+                0.80_f32
+            }
+        } else {
+            base_speed
+        };
+        self.active_swing_kind = if actual_power
+            && matches!(self.power_attack_dir, PowerAttackDir::Forward | PowerAttackDir::Sprint)
+        {
+            MeleeAttackKind::SprintJab
+        } else {
+            kind
+        };
+        let raw_dur = self
+            .assets
+            .clips
+            .get(clip_name)
+            .map(|c| c.duration_s)
+            .unwrap_or(1.1);
+        let clip_dur = (raw_dur / anim_speed).clamp(0.36, 1.45);
+        self.tdm.swing_total_s = clip_dur;
+        self.swing_timer_s = clip_dur;
+        self.tdm.combo_window_s = 0.65;
+        self.swing_hit_applied = false;
+        if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+            // Smooth 0.09s overlay fade-in so chained strikes flow seamlessly instead of popping
+            ap.trigger_action_chained(clip_name, !self.player_moving, false, false);
+            ap.set_overlay_speed(anim_speed);
+        }
+        if actual_power || eq.is_heavy() {
+            if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
+                let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
+                let mult = if actual_power { 1.0 } else { 0.65 };
+                if let Some(imp) =
+                    rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale * mult, [0.0, 0.0, 1.0])
+                {
+                    if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                        self.xpbd.add_actor_impact(pai, imp);
+                    }
+                }
+            }
+        }
     }
 
     pub fn add_ammo(&mut self, projectile_id: &str, count: u32) -> u32 {
@@ -2045,21 +2233,20 @@ impl GameSession {
     /// reads it) and records runtime state for the toggle handler. Placement
     /// YAML may seed a door with `state_open: true`.
     pub fn set_door_open(&mut self, ref_id: &str, open: bool) -> bool {
-        let Some((p, s)) = self
+        let Some((p, yaw_deg, s)) = self
             .world
             .entities
             .iter_mut()
             .find(|e| e.ref_id == ref_id)
             .map(|ent| {
                 ent.state_open = open;
-                (ent.position, ent.scale)
+                (ent.position, ent.rotation_deg[1], ent.scale)
             })
         else {
             return false;
         };
         self.door_open_states.insert(ref_id.to_string(), open);
-        let leaf_center = [p[0], p[1] + 1.50 * s, p[2]];
-        let leaf_half = [0.92 * s, 1.50 * s, 0.14 * s];
+        let (leaf_center, leaf_half) = stone_door_leaf_box(p, yaw_deg, s);
         self.xpbd.static_obstacles.retain(|obs| {
             !matches!(
                 *obs,
@@ -2895,7 +3082,9 @@ impl GameSession {
         } else {
             self.camera_head_pos()
         };
-        let (cam_eye, sight_dir) = self.camera.sight_ray(cam_head_pos, bounds[0] * 0.5);
+        let (cam_eye, sight_dir) =
+            self.camera
+                .sight_ray_with_obstacles(cam_head_pos, bounds, &self.xpbd.static_obstacles);
         let cam_fwd = self.camera_forward();
         // Telekinetic reach is measured from the player's chest, not the (3rd person) camera.
         let grab_origin = [player_pos[0], player_pos[1] + 1.2, player_pos[2]];
@@ -2903,9 +3092,19 @@ impl GameSession {
         if !ui_locked && self.input.take_pressed(GameAction::ReadyWeapon) {
             if self.hands.has_anything_drawn() {
                 self.spawn_active_hands_pop(false, 1.0);
+                let was_drawing = matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding);
                 self.hands.sheathed = true;
+                self.reset_melee_combo();
+                self.melee_queued = None;
+                self.bow_phase = BowDrawPhase::Idle;
+                self.bow_draw_s = 0.0;
+                self.lmb_hold_s = 0.0;
+                self.nocked_arrow = None;
+                if was_drawing && self.input.lmb_held {
+                    self.bow_cancelled_wait_release = true;
+                }
                 if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                    if ap.overlay_hold_end {
+                    if ap.overlay_hold_end || ap.overlay_loop || was_drawing {
                         ap.clear_overlay();
                     }
                 }
@@ -3437,6 +3636,7 @@ impl GameSession {
         let combat_yaw = self.camera.yaw;
 
         // Bow aiming converges from the bow hand directly onto the camera crosshair target
+        let (csy, ccy) = self.camera.yaw.sin_cos();
         let bow_origin = if self.tdm.bow_aim_weight > 0.25 {
             self.last_player_left_hand_world
         } else {
@@ -3446,21 +3646,41 @@ impl GameSession {
         let bdy = crosshair_world[1] - bow_origin[1];
         let bdz = crosshair_world[2] - bow_origin[2];
         let blen = (bdx * bdx + bdy * bdy + bdz * bdz).sqrt();
-        let arrow_dir = if blen > 1e-3 {
+        let fwd_dot = bdx * sight_dir[0] + bdy * sight_dir[1] + bdz * sight_dir[2];
+        let arrow_dir = if blen > 1e-3 && fwd_dot > 0.65 * blen {
             [bdx / blen, bdy / blen, bdz / blen]
         } else {
             sight_dir
         };
         let bhoriz = (bdx * bdx + bdz * bdz).sqrt();
-        let arrow_yaw = if bhoriz > 0.15 {
+        let horiz_fwd = bdx * csy + bdz * ccy;
+        let arrow_yaw = if sight_dir[1].abs() < 0.72 && bhoriz > 0.85 && horiz_fwd > 0.75 * bhoriz {
             bdx.atan2(bdz)
         } else {
             self.camera.yaw
         };
 
-        // SkyUI Readied Combat Routing:
-        // - Left Click (LMB) = Right Hand (RH) or 2H Weapon / Bow
-        // - Right Click (RMB) = Left Hand (LH) Spell/1H Weapon, OR Block (Shield in LH, 2H Weapon, or single RH 1H)
+        // Skyrim Readied Combat Routing:
+        // - Left Click (LMB) = Right Hand (RH) or 2H Weapon / Bow Draw
+        // - Right Click (RMB) = Left Hand (LH) Spell/1H Weapon, Bow Cancel, OR Block (Shield / 2H / single RH 1H)
+        let is_bow_equipped = !self.hands.sheathed
+            && self
+                .hands
+                .two_handed
+                .as_ref()
+                .is_some_and(|w| w.class == WeaponClass::Bow);
+        if !is_bow_equipped {
+            if matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding) {
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                    if ap.overlay_hold_end || ap.overlay_loop {
+                        ap.clear_overlay();
+                    }
+                }
+            }
+            self.bow_phase = BowDrawPhase::Idle;
+            self.bow_draw_s = 0.0;
+            self.bow_cancelled_wait_release = false;
+        }
         let blocking_now = !ui_locked
             && !player_ragdolled
             && self.input.rmb_held
@@ -3481,259 +3701,252 @@ impl GameSession {
             0.0
         };
 
-        let choose_quaternius_attack = |hand: EquipHand,
-                                        sprinting: bool,
-                                        is_heavy: bool,
-                                        combo_step: &mut u8|
-         -> (&'static str, MeleeAttackKind) {
-            if sprinting {
-                *combo_step = 0;
-                ("sword_dash", MeleeAttackKind::SprintJab)
-            } else if is_heavy {
-                *combo_step = 0;
-                let clip = if hand == EquipHand::TwoHand {
-                    "sword_heavy_combo"
-                } else {
-                    "sword_attack"
-                };
-                (clip, MeleeAttackKind::ForwardDiagDown)
-            } else {
-                match *combo_step {
-                    1 => {
-                        *combo_step = 2;
-                        ("sword_regular_b", MeleeAttackKind::SwipeLeft)
-                    }
-                    2 => {
-                        *combo_step = 0;
-                        ("sword_regular_c", MeleeAttackKind::ForwardDiagDown)
-                    }
-                    _ => {
-                        *combo_step = 1;
-                        ("sword_regular_a", MeleeAttackKind::SwipeRight)
-                    }
-                }
+        if self.swing_timer_s <= 0.0 && self.tdm.combo_window_s > 0.0 {
+            self.tdm.combo_window_s = (self.tdm.combo_window_s - dt).max(0.0);
+            if self.tdm.combo_window_s <= 0.0 {
+                self.reset_melee_combo();
             }
-        };
+        }
+
+        let attack_dir_now = PowerAttackDir::from_inputs(self.player_sprinting, fwd, strafe);
+        let mut launch_melee: Option<(EquipHand, EquippedWeapon, bool, PowerAttackDir, bool)> = None;
 
         self.nocked_arrow = None;
         if ui_locked || !self.hands.has_anything_drawn() {
             self.lmb_hold_s = 0.0;
             self.rmb_hold_s = 0.0;
             self.swing_timer_s = 0.0;
-            self.sword_combo_step = 0;
-            self.sword_combo_window_s = 0.0;
-            self.sword_combo_queued = false;
-        } else if blocking_now && self.input.lmb_pressed && self.hands.has_shield_drawn() && self.swing_timer_s <= 0.0 {
-            let _ = self.world.try_spend_stamina(12.0);
-            self.lmb_hold_s = 0.0;
-            self.rmb_hold_s = 0.0;
-            self.sword_combo_step = 0;
-            self.sword_combo_window_s = 0.0;
-            self.sword_combo_queued = false;
             self.swing_is_heavy = false;
-            self.swing_weapon_mass_kg = match &self.hands.left {
-                Some(HandItem::Weapon(w)) => w.mass_kg,
-                _ => 4.0,
-            };
-            self.active_swing_kind = MeleeAttackKind::SprintJab;
-            self.active_swing_hand = EquipHand::Left;
-            let clip_dur = self
-                .assets
-                .clips
-                .get("shield_dash")
-                .map(|c| c.duration_s.clamp(0.38, 1.25))
-                .unwrap_or(0.65);
-            self.tdm.swing_total_s = clip_dur;
-            self.swing_timer_s = clip_dur;
-            self.swing_hit_applied = false;
-            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                ap.trigger_action("shield_dash", !self.player_moving);
+            self.active_swing_is_bash = false;
+            self.melee_queued = None;
+            self.reset_melee_combo();
+            self.bow_phase = BowDrawPhase::Idle;
+            self.bow_draw_s = 0.0;
+            self.bow_cancelled_wait_release = false;
+        } else if blocking_now && self.input.lmb_pressed && self.swing_timer_s <= 0.0 {
+            if self.hands.has_shield_drawn() {
+                let _ = self.world.try_spend_stamina(12.0);
+                self.lmb_hold_s = 0.0;
+                self.rmb_hold_s = 0.0;
+                self.melee_queued = None;
+                self.swing_is_heavy = false;
+                self.active_swing_is_bash = true;
+                self.swing_weapon_mass_kg = match &self.hands.left {
+                    Some(HandItem::Weapon(w)) => w.mass_kg,
+                    _ => 4.0,
+                };
+                self.active_swing_kind = MeleeAttackKind::SprintJab;
+                self.active_swing_hand = EquipHand::Left;
+                let clip_dur = self
+                    .assets
+                    .clips
+                    .get("shield_dash")
+                    .map(|c| c.duration_s.clamp(0.38, 1.25))
+                    .unwrap_or(0.65);
+                self.tdm.swing_total_s = clip_dur;
+                self.swing_timer_s = clip_dur;
+                self.swing_hit_applied = false;
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                    ap.trigger_action("shield_dash", !self.player_moving);
+                }
+            } else if let Some(eq) = self.hands.primary_drawn_weapon().cloned() {
+                // Skyrim 1H / 2H Weapon Bash while blocking
+                let _ = self.world.try_spend_stamina(15.0);
+                self.lmb_hold_s = 0.0;
+                self.rmb_hold_s = 0.0;
+                self.melee_queued = None;
+                self.swing_is_heavy = false;
+                self.active_swing_is_bash = true;
+                self.swing_weapon_mass_kg = eq.mass_kg;
+                self.active_swing_kind = MeleeAttackKind::SprintJab;
+                self.active_swing_hand = if self.hands.two_handed.is_some() {
+                    EquipHand::TwoHand
+                } else {
+                    EquipHand::Right
+                };
+                let bash_clip = if eq.is_heavy() { "attack_2h" } else { "attack_1h_r" };
+                let speed = 1.45_f32;
+                let clip_dur = self
+                    .assets
+                    .clips
+                    .get(bash_clip)
+                    .map(|c| (c.duration_s / speed).clamp(0.32, 0.55))
+                    .unwrap_or(0.42);
+                self.tdm.swing_total_s = clip_dur;
+                self.swing_timer_s = clip_dur;
+                self.swing_hit_applied = false;
+                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                    ap.trigger_action(bash_clip, !self.player_moving);
+                    ap.set_overlay_speed(speed);
+                }
             }
         } else if let Some(eq) = self.hands.two_handed.clone() {
             self.rmb_hold_s = 0.0;
             if blocking_now {
-                self.sword_combo_step = 0;
-                self.sword_combo_window_s = 0.0;
-                self.sword_combo_queued = false;
+                self.melee_queued = None;
             }
             match eq.class {
                 WeaponClass::Long | WeaponClass::Short | WeaponClass::Shield => {
                     if self.swing_timer_s > 0.0 {
                         self.lmb_hold_s = 0.0;
-                        let elapsed = self.tdm.swing_total_s - self.swing_timer_s;
-                        if (self.sword_combo_step == 1 || self.sword_combo_step == 2)
-                            && elapsed > 0.08
-                            && self.input.lmb_pressed
-                            && !blocking_now
-                        {
-                            self.sword_combo_queued = true;
+                        let total = self.tdm.swing_total_s.max(0.2);
+                        let elapsed = total - self.swing_timer_s;
+                        if elapsed >= total * 0.25 && self.input.lmb_pressed && !blocking_now {
+                            self.melee_queued = Some((EquipHand::TwoHand, false));
                         }
                     } else if self.input.lmb_held && !blocking_now {
                         self.lmb_hold_s += dt;
                     } else if (self.lmb_hold_s > 0.0 || self.input.lmb_pressed) && !blocking_now {
-                        let raw_heavy = self.lmb_hold_s >= 0.24;
-                        self.swing_is_heavy = raw_heavy && self.world.try_spend_stamina(18.0);
-                        self.swing_weapon_mass_kg = eq.mass_kg;
-                        let was_in_window = self.sword_combo_window_s > 0.0;
-                        let (clip_name, kind) = choose_quaternius_attack(
-                            EquipHand::TwoHand,
-                            self.player_sprinting,
-                            self.swing_is_heavy,
-                            &mut self.sword_combo_step,
-                        );
-                        self.sword_combo_window_s = 0.0;
-                        self.sword_combo_queued = false;
-                        if kind == MeleeAttackKind::SprintJab {
-                            let _ = self.world.try_spend_stamina(12.0);
-                        }
-                        self.active_swing_kind = kind;
-                        self.active_swing_hand = EquipHand::TwoHand;
-                        let hold_end = self.sword_combo_step == 1 || self.sword_combo_step == 2;
-                        let clip_dur = if hold_end {
-                            self.assets
-                                .clips
-                                .get(clip_name)
-                                .map(|c| c.duration_s.max(0.20))
-                                .unwrap_or(0.45)
-                        } else {
-                            let base_dur = self
-                                .assets
-                                .clips
-                                .get(clip_name)
-                                .map(|c| c.duration_s.clamp(0.38, 1.25))
-                                .unwrap_or(0.68);
-                            if self.swing_is_heavy {
-                                (base_dur * 1.15).min(1.25)
-                            } else {
-                                base_dur
-                            }
-                        };
-                        self.tdm.swing_total_s = clip_dur;
-                        self.swing_timer_s = clip_dur;
-                        self.swing_hit_applied = false;
-                        if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                            ap.trigger_action_chained(
-                                clip_name,
-                                !self.player_moving,
-                                hold_end,
-                                was_in_window,
-                            );
-                        }
-                        if self.swing_is_heavy || eq.is_heavy() {
-                            if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
-                                let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
-                                let mult = if self.swing_is_heavy { 1.0 } else { 0.65 };
-                                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale * mult, [0.0, 0.0, 1.0]) {
-                                    if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
-                                        self.xpbd.add_actor_impact(pai, imp);
-                                    }
-                                }
-                            }
-                        }
+                        let wants_power = self.lmb_hold_s >= 0.24;
                         self.lmb_hold_s = 0.0;
+                        launch_melee = Some((EquipHand::TwoHand, eq, wants_power, attack_dir_now, false));
                     } else {
                         self.lmb_hold_s = 0.0;
                     }
                 }
                 WeaponClass::Bow => {
-                    if self.input.lmb_held && self.swing_timer_s <= 0.0 {
-                        if self.lmb_hold_s == 0.0 {
-                            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                                ap.trigger_action_hold_end("bow_draw", false);
-                            }
-                        }
-                        self.lmb_hold_s += dt;
-                        let pull_01 = (self.lmb_hold_s / 0.65).clamp(0.0, 1.0);
-                        let back_shift = 0.04 + 0.16 * pull_01;
-                        let hand = self.last_player_left_hand_world;
-                        self.nocked_arrow = Some((
-                            [
-                                hand[0] - arrow_dir[0] * back_shift,
-                                hand[1] - arrow_dir[1] * back_shift,
-                                hand[2] - arrow_dir[2] * back_shift,
-                            ],
-                            arrow_dir,
-                        ));
-                    } else if !self.input.lmb_held && self.lmb_hold_s > 0.0 && self.swing_timer_s <= 0.0 {
-                        let power = (self.lmb_hold_s / 0.65).clamp(0.35, 1.0);
-                        self.swing_is_heavy = power >= 0.7;
-                        let _ = self.world.try_spend_stamina(8.0 * power);
-                        let clip_dur = self
-                            .assets
-                            .clips
-                            .get("bow_loose")
-                            .map(|c| c.duration_s.clamp(0.28, 0.85))
-                            .unwrap_or(0.40);
-                        self.tdm.swing_total_s = clip_dur;
-                        self.swing_timer_s = clip_dur;
-                        self.swing_hit_applied = true;
+                    let bow_draw_dur = self
+                        .assets
+                        .clips
+                        .get("bow_draw")
+                        .map(|c| c.duration_s.clamp(0.35, 1.4))
+                        .unwrap_or(0.67);
+                    let arrow_count = self
+                        .ammo_inventory
+                        .get("core:proj_wooden_arrow")
+                        .copied()
+                        .unwrap_or(0);
+
+                    if self.input.rmb_pressed
+                        && matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding)
+                    {
+                        // RMB cancels drawn bow without firing or consuming an arrow
+                        self.bow_phase = BowDrawPhase::Idle;
+                        self.bow_draw_s = 0.0;
+                        self.lmb_hold_s = 0.0;
+                        self.bow_cancelled_wait_release = true;
+                        self.nocked_arrow = None;
                         if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                            ap.trigger_action("bow_loose", false);
+                            ap.clear_overlay();
                         }
-                        if let Err(error) = self.audio.play_activator_effect(
-                            &eq.base_editor_id,
-                            "loose",
-                            self.last_player_left_hand_world,
-                            player_pos,
-                        ) {
-                            eprintln!("[oasis-audio] {error}");
+                    } else if !self.input.lmb_held {
+                        if self.bow_cancelled_wait_release {
+                            self.bow_cancelled_wait_release = false;
+                            self.bow_draw_s = 0.0;
+                            self.lmb_hold_s = 0.0;
+                        } else if matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding)
+                            && self.swing_timer_s <= 0.0
+                        {
+                            let power = (self.bow_draw_s / bow_draw_dur).clamp(0.35, 1.0);
+                            self.swing_is_heavy = power >= 0.7;
+                            let _ = self.world.try_spend_stamina(8.0 * power);
+                            let clip_dur = self
+                                .assets
+                                .clips
+                                .get("bow_release")
+                                .map(|c| c.duration_s.clamp(0.28, 0.85))
+                                .unwrap_or(0.55);
+                            self.tdm.swing_total_s = clip_dur;
+                            self.swing_timer_s = clip_dur;
+                            self.swing_hit_applied = true;
+                            self.bow_phase = BowDrawPhase::Releasing;
+                            self.bow_draw_s = 0.0;
+                            self.lmb_hold_s = 0.0;
+                            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                                ap.trigger_action("bow_release", !self.player_moving);
+                            }
+                            if let Err(error) = self.audio.play_activator_effect(
+                                &eq.base_editor_id,
+                                "loose",
+                                self.last_player_left_hand_world,
+                                player_pos,
+                            ) {
+                                eprintln!("[oasis-audio] {error}");
+                            }
+                            if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
+                                if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, 0.75, [0.0, 0.0, 1.0]) {
+                                    if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
+                                        self.xpbd.add_actor_impact(pai, imp);
+                                    }
+                                }
+                            }
+                            if arrow_count > 0 {
+                                self.ammo_inventory.insert("core:proj_wooden_arrow".to_string(), arrow_count - 1);
+                                let arrow_speed = 16.0 + 18.0 * power;
+                                let spawn_pos = self.last_player_left_hand_world;
+                                if self.flying_arrows.len() >= 16 {
+                                    self.flying_arrows.remove(0);
+                                }
+                                self.flying_arrows.push(FlyingArrow {
+                                    pos: spawn_pos,
+                                    vel: [
+                                        arrow_dir[0] * arrow_speed,
+                                        arrow_dir[1] * arrow_speed,
+                                        arrow_dir[2] * arrow_speed,
+                                    ],
+                                    dir: arrow_dir,
+                                    age_s: 0.0,
+                                    stuck: false,
+                                    power,
+                                    projectile_id: "core:proj_wooden_arrow".to_string(),
+                                    recoverable: false,
+                                    recovery_chance: 0.10,
+                                });
+                                self.spawn_pop_burst(spawn_pos, true, 0.50);
+                            }
+                        } else if self.bow_phase == BowDrawPhase::Releasing && self.swing_timer_s <= 0.0 {
+                            self.bow_phase = BowDrawPhase::Idle;
                         }
-                        if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
-                            if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::MoveStop, 0.75, [0.0, 0.0, 1.0]) {
-                                if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
-                                    self.xpbd.add_actor_impact(pai, imp);
+                    } else if self.input.lmb_held
+                        && self.swing_timer_s <= 0.0
+                        && !self.bow_cancelled_wait_release
+                    {
+                        if self.bow_phase == BowDrawPhase::Idle || self.bow_phase == BowDrawPhase::Releasing {
+                            if arrow_count == 0 {
+                                if self.input.lmb_pressed {
+                                    self.status_flash = Some(("Out of Arrows — find a Quiver!".to_string(), 1.5));
+                                }
+                                self.bow_cancelled_wait_release = true;
+                            } else {
+                                self.bow_phase = BowDrawPhase::Drawing;
+                                self.bow_draw_s = 0.0;
+                                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                                    ap.trigger_action_hold_end("bow_draw", !self.player_moving);
                                 }
                             }
                         }
-                        let arrow_count = self
-                            .ammo_inventory
-                            .get("core:proj_wooden_arrow")
-                            .copied()
-                            .unwrap_or(0);
-                        if arrow_count == 0 {
-                            self.status_flash = Some(("Out of Arrows — find a Quiver!".to_string(), 1.5));
-                            self.lmb_hold_s = 0.0;
-                        } else {
-                            self.ammo_inventory.insert("core:proj_wooden_arrow".to_string(), arrow_count - 1);
-                            let arrow_speed = 16.0 + 18.0 * power;
-                            let spawn_pos = self.last_player_left_hand_world;
-                            if self.flying_arrows.len() >= 16 {
-                                self.flying_arrows.remove(0);
+                        if matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding) {
+                            self.bow_draw_s += dt;
+                            self.lmb_hold_s = self.bow_draw_s;
+                            if self.bow_phase == BowDrawPhase::Drawing && self.bow_draw_s >= bow_draw_dur {
+                                self.bow_phase = BowDrawPhase::Holding;
+                                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                                    ap.trigger_overlay_loop("bow_hold", !self.player_moving, true);
+                                }
                             }
-                            self.flying_arrows.push(FlyingArrow {
-                                pos: spawn_pos,
-                                vel: [
-                                    arrow_dir[0] * arrow_speed,
-                                    arrow_dir[1] * arrow_speed,
-                                    arrow_dir[2] * arrow_speed,
+                            let pull_01 = (self.bow_draw_s / bow_draw_dur).clamp(0.0, 1.0);
+                            let back_shift = 0.04 + 0.16 * pull_01;
+                            let hand = self.last_player_left_hand_world;
+                            self.nocked_arrow = Some((
+                                [
+                                    hand[0] - arrow_dir[0] * back_shift,
+                                    hand[1] - arrow_dir[1] * back_shift,
+                                    hand[2] - arrow_dir[2] * back_shift,
                                 ],
-                                dir: arrow_dir,
-                                age_s: 0.0,
-                                stuck: false,
-                                power,
-                                projectile_id: "core:proj_wooden_arrow".to_string(),
-                                recoverable: false,
-                                recovery_chance: 0.10,
-                            });
-                            self.spawn_pop_burst(spawn_pos, true, 0.50);
-                            self.lmb_hold_s = 0.0;
+                                arrow_dir,
+                            ));
                         }
-                    } else if !self.input.lmb_held {
-                        self.lmb_hold_s = 0.0;
                     }
                 }
             }
         } else {
             if blocking_now {
-                self.sword_combo_step = 0;
-                self.sword_combo_window_s = 0.0;
-                self.sword_combo_queued = false;
+                self.melee_queued = None;
             }
             let right_slot = self.hands.right.clone();
             let left_slot = self.hands.left.clone();
 
             let mut fire_spell_hand: Option<EquipHand> = None;
-            let mut trigger_1h_swing: Option<(EquipHand, EquippedWeapon, bool)> = None;
 
             // Left Click (LMB) -> Right Hand (RH)
             if let Some(item) = right_slot {
@@ -3747,20 +3960,17 @@ impl GameSession {
                     HandItem::Weapon(eq) if !eq.is_shield() => {
                         if self.swing_timer_s > 0.0 {
                             self.lmb_hold_s = 0.0;
-                            let elapsed = self.tdm.swing_total_s - self.swing_timer_s;
-                            if self.active_swing_hand == EquipHand::Right
-                                && (self.sword_combo_step == 1 || self.sword_combo_step == 2)
-                                && elapsed > 0.08
-                                && self.input.lmb_pressed
-                            {
-                                self.sword_combo_queued = true;
+                            let total = self.tdm.swing_total_s.max(0.2);
+                            let elapsed = total - self.swing_timer_s;
+                            if elapsed >= total * 0.25 && self.input.lmb_pressed {
+                                self.melee_queued = Some((EquipHand::Right, false));
                             }
                         } else if self.input.lmb_held {
                             self.lmb_hold_s += dt;
                         } else if self.lmb_hold_s > 0.0 || self.input.lmb_pressed {
-                            let heavy = self.lmb_hold_s >= 0.24;
+                            let wants_power = self.lmb_hold_s >= 0.24;
                             self.lmb_hold_s = 0.0;
-                            trigger_1h_swing = Some((EquipHand::Right, eq, heavy));
+                            launch_melee = Some((EquipHand::Right, eq, wants_power, attack_dir_now, false));
                         } else {
                             self.lmb_hold_s = 0.0;
                         }
@@ -3790,22 +4000,19 @@ impl GameSession {
                     HandItem::Weapon(eq) if !eq.is_shield() => {
                         if self.swing_timer_s > 0.0 {
                             self.rmb_hold_s = 0.0;
-                            let elapsed = self.tdm.swing_total_s - self.swing_timer_s;
-                            if self.active_swing_hand == EquipHand::Left
-                                && (self.sword_combo_step == 1 || self.sword_combo_step == 2)
-                                && elapsed > 0.08
-                                && self.input.rmb_pressed
-                            {
-                                self.sword_combo_queued = true;
+                            let total = self.tdm.swing_total_s.max(0.2);
+                            let elapsed = total - self.swing_timer_s;
+                            if elapsed >= total * 0.25 && self.input.rmb_pressed {
+                                self.melee_queued = Some((EquipHand::Left, false));
                             }
                         } else if self.input.rmb_held {
                             self.rmb_hold_s += dt;
                         } else if (self.rmb_hold_s > 0.0 || self.input.rmb_pressed)
-                            && trigger_1h_swing.is_none()
+                            && launch_melee.is_none()
                         {
-                            let heavy = self.rmb_hold_s >= 0.24;
+                            let wants_power = self.rmb_hold_s >= 0.24;
                             self.rmb_hold_s = 0.0;
-                            trigger_1h_swing = Some((EquipHand::Left, eq, heavy));
+                            launch_melee = Some((EquipHand::Left, eq, wants_power, attack_dir_now, false));
                         } else {
                             self.rmb_hold_s = 0.0;
                         }
@@ -3927,66 +4134,16 @@ impl GameSession {
                     );
                 }
             }
+        }
 
-            if let Some((hand, eq, raw_heavy)) = trigger_1h_swing {
-                let is_heavy = raw_heavy && self.world.try_spend_stamina(16.0);
-                self.swing_is_heavy = is_heavy;
-                self.swing_weapon_mass_kg = eq.mass_kg;
-                let was_in_window = self.sword_combo_window_s > 0.0;
-                let (clip_name, kind) = choose_quaternius_attack(
-                    hand,
-                    self.player_sprinting,
-                    is_heavy,
-                    &mut self.sword_combo_step,
-                );
-                self.sword_combo_window_s = 0.0;
-                self.sword_combo_queued = false;
-                if kind == MeleeAttackKind::SprintJab {
-                    let _ = self.world.try_spend_stamina(12.0);
-                }
-                self.active_swing_kind = kind;
-                self.active_swing_hand = hand;
-                let hold_end = self.sword_combo_step == 1 || self.sword_combo_step == 2;
-                let clip_dur = if hold_end {
-                    self.assets
-                        .clips
-                        .get(clip_name)
-                        .map(|c| c.duration_s.max(0.20))
-                        .unwrap_or(0.45)
-                } else {
-                    let base_dur = self
-                        .assets
-                        .clips
-                        .get(clip_name)
-                        .map(|c| c.duration_s.clamp(0.38, 1.15))
-                        .unwrap_or(0.54);
-                    if is_heavy {
-                        (base_dur * 1.15).min(1.15)
-                    } else {
-                        base_dur
-                    }
-                };
-                self.tdm.swing_total_s = clip_dur;
-                self.swing_timer_s = clip_dur;
-                self.swing_hit_applied = false;
-                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                    ap.trigger_action_chained(
-                        clip_name,
-                        !self.player_moving,
-                        hold_end,
-                        was_in_window,
-                    );
-                }
-                if is_heavy {
-                    if let Some(rp) = self.reaction_players.get_mut(self.world.player_ref_id.as_str()) {
-                        let w_scale = 1.0 + (eq.mass_kg / 8.0).clamp(0.0, 0.9);
-                        if let Some(imp) = rp.trigger(&self.assets.reactions, ReactionEvent::HeavySwing, w_scale, [0.0, 0.0, 1.0]) {
-                            if let Some(pai) = self.xpbd.actors.iter().position(|a| a.is_player) {
-                                self.xpbd.add_actor_impact(pai, imp);
-                            }
-                        }
-                    }
-                }
+        if let Some((hand, eq, wants_power, p_dir, was_chained)) = launch_melee {
+            self.start_melee_swing(hand, &eq, wants_power, p_dir, was_chained);
+        }
+
+        // Skyrim upper-body movement freedom: unlock legs on any frame while moving during swings or bow draw
+        if self.player_moving && (self.swing_timer_s > 0.0 || matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding)) {
+            if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
+                ap.set_overlay_full_body(false);
             }
         }
 
@@ -3994,47 +4151,77 @@ impl GameSession {
             self.swing_timer_s = (self.swing_timer_s - dt).max(0.0);
             let total = self.tdm.swing_total_s.max(0.2);
             let elapsed = total - self.swing_timer_s;
-            let hit_frac = if self.active_swing_kind == MeleeAttackKind::SprintJab {
-                0.36
-            } else {
+            let hit_frac = if self.active_swing_is_bash {
+                0.34
+            } else if self.swing_weapon_mass_kg >= HEAVY_WEAPON_MASS_KG {
                 0.42
+            } else {
+                0.38
             };
             if !self.swing_hit_applied && elapsed >= total * hit_frac {
                 self.swing_hit_applied = true;
                 let w_mass = self.swing_weapon_mass_kg.max(1.0);
                 let heft = (w_mass / 5.5).sqrt().clamp(0.45, 1.8);
-                let is_jab = self.active_swing_kind == MeleeAttackKind::SprintJab;
-                let base_imp = if self.swing_is_heavy {
-                    175.0
-                } else if is_jab {
-                    115.0
+                let is_lunge = self.swing_is_heavy
+                    && matches!(self.power_attack_dir, PowerAttackDir::Forward | PowerAttackDir::Sprint);
+                let is_wide = self.swing_is_heavy
+                    && matches!(self.power_attack_dir, PowerAttackDir::Left | PowerAttackDir::Right);
+                let base_imp = if self.active_swing_is_bash {
+                    110.0
+                } else if self.swing_is_heavy {
+                    180.0
                 } else {
-                    85.0
+                    88.0
                 } * heft;
-                let reach = if is_jab { 3.05 } else { 2.65 };
+                let reach = if self.active_swing_is_bash {
+                    2.15
+                } else if is_lunge {
+                    3.05
+                } else if w_mass >= HEAVY_WEAPON_MASS_KG {
+                    2.85
+                } else {
+                    2.55
+                };
+                let cone_cos = if self.active_swing_is_bash {
+                    0.25
+                } else if is_wide {
+                    -0.10
+                } else if is_lunge {
+                    0.30
+                } else {
+                    0.15
+                };
                 self.xpbd.apply_cone_shockwave(
                     [player_pos[0], player_pos[1] + 0.85, player_pos[2]],
                     combat_dir,
                     reach - 0.15,
-                    if is_jab { 0.35 } else { 0.15 },
+                    cone_cos,
                     base_imp,
-                    if self.swing_is_heavy { 0.30 } else { 0.16 },
+                    if self.swing_is_heavy || self.active_swing_is_bash { 0.30 } else { 0.16 },
                     Some(self.world.player_ref_id.as_str()),
                 );
-                let mut melee_dmg = if self.swing_is_heavy {
-                    42.0
-                } else if is_jab {
-                    30.0
+                let is_2h = w_mass >= HEAVY_WEAPON_MASS_KG;
+                let base_light = if is_2h { 34.0 } else { 24.0 };
+                let mut melee_dmg = if self.active_swing_is_bash {
+                    10.0
+                } else if self.swing_is_heavy {
+                    match self.power_attack_dir {
+                        PowerAttackDir::Forward | PowerAttackDir::Sprint => base_light * 1.85,
+                        PowerAttackDir::Left | PowerAttackDir::Right => base_light * 1.65,
+                        PowerAttackDir::Standing | PowerAttackDir::Backward => base_light * 1.75,
+                    }
                 } else {
-                    24.0
+                    base_light
                 };
-                if let Some(w) = self.hands.primary_drawn_weapon().map(|w| w.ref_id.clone()) {
-                    if let Some(poison) = self.weapon_poisons.get_mut(&w) {
-                        if poison.charges > 0 {
-                            poison.charges -= 1;
-                            melee_dmg += poison.bonus_damage;
-                            if poison.charges == 0 {
-                                self.weapon_poisons.remove(&w);
+                if !self.active_swing_is_bash {
+                    if let Some(w) = self.hands.primary_drawn_weapon().map(|w| w.ref_id.clone()) {
+                        if let Some(poison) = self.weapon_poisons.get_mut(&w) {
+                            if poison.charges > 0 {
+                                poison.charges -= 1;
+                                melee_dmg += poison.bonus_damage;
+                                if poison.charges == 0 {
+                                    self.weapon_poisons.remove(&w);
+                                }
                             }
                         }
                     }
@@ -4043,12 +4230,12 @@ impl GameSession {
                     [player_pos[0], player_pos[1] + 0.6, player_pos[2]],
                     combat_dir,
                     reach,
-                    if is_jab { 0.32 } else { 0.15 },
+                    cone_cos,
                     melee_dmg,
                 );
                 if !hits.is_empty() {
                     if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                        ap.trigger_hit_stop(if self.swing_is_heavy { 0.065 } else { 0.038 });
+                        ap.trigger_hit_stop(if self.swing_is_heavy || self.active_swing_is_bash { 0.065 } else { 0.038 });
                     }
                 }
                 for h in hits {
@@ -4065,62 +4252,20 @@ impl GameSession {
                     }
                 }
             }
-            if self.swing_timer_s <= 0.0 && (self.sword_combo_step == 1 || self.sword_combo_step == 2) {
-                if self.sword_combo_queued {
-                    let (next_clip, next_step, next_kind, next_hold_end) = if self.sword_combo_step == 1 {
-                        ("sword_regular_b", 2u8, MeleeAttackKind::SwipeLeft, true)
-                    } else {
-                        ("sword_regular_c", 0u8, MeleeAttackKind::ForwardDiagDown, false)
-                    };
-                    self.sword_combo_step = next_step;
-                    self.sword_combo_queued = false;
-                    self.sword_combo_window_s = 0.0;
-                    self.swing_is_heavy = false;
-                    self.active_swing_kind = next_kind;
-                    let raw_dur = self
-                        .assets
-                        .clips
-                        .get(next_clip)
-                        .map(|c| c.duration_s)
-                        .unwrap_or(0.54);
-                    let clip_dur = if next_hold_end {
-                        raw_dur.max(0.20)
-                    } else {
-                        raw_dur.clamp(0.38, 0.90)
-                    };
-                    self.tdm.swing_total_s = clip_dur;
-                    self.swing_timer_s = clip_dur;
-                    self.swing_hit_applied = false;
-                    if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                        ap.trigger_action_chained(
-                            next_clip,
-                            !self.player_moving,
-                            next_hold_end,
-                            true,
-                        );
-                    }
-                } else {
-                    let rec_clip = if self.sword_combo_step == 1 {
-                        "sword_regular_a_rec"
-                    } else {
-                        "sword_regular_b_rec"
-                    };
-                    if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                        ap.trigger_action_chained(rec_clip, !self.player_moving, false, true);
-                    }
-                    self.sword_combo_window_s = 0.25;
+            let chain_ready = self.swing_hit_applied
+                && self.melee_queued.is_some()
+                && elapsed >= total * 0.58;
+            if self.swing_timer_s <= 0.0 || chain_ready {
+                let queued = self.melee_queued.take();
+                self.swing_is_heavy = false;
+                self.active_swing_is_bash = false;
+                if self.bow_phase == BowDrawPhase::Releasing && self.swing_timer_s <= 0.0 {
+                    self.bow_phase = BowDrawPhase::Idle;
                 }
-            }
-        } else {
-            if self.player_moving {
-                if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
-                    ap.set_overlay_full_body(false);
-                }
-            }
-            if self.sword_combo_window_s > 0.0 {
-                self.sword_combo_window_s = (self.sword_combo_window_s - dt).max(0.0);
-                if self.sword_combo_window_s <= 0.0 {
-                    self.sword_combo_step = 0;
+                if let Some((q_hand, q_power)) = queued {
+                    if let Some(eq) = self.equipped_weapon_for_hand(q_hand) {
+                        self.start_melee_swing(q_hand, &eq, q_power, attack_dir_now, true);
+                    }
                 }
             }
         }
@@ -4356,11 +4501,11 @@ impl GameSession {
             let mlen = (move_x * move_x + move_z * move_z).sqrt();
             let in_pool = player_in_pool;
 
-            let bow_aiming = self
-                .hands
-                .primary_drawn_weapon()
-                .is_some_and(|e| e.class == WeaponClass::Bow)
-                && (self.lmb_hold_s > 0.0 || self.swing_timer_s > 0.0);
+            let bow_aiming = matches!(self.bow_phase, BowDrawPhase::Drawing | BowDrawPhase::Holding);
+            let bow_tracking = matches!(
+                self.bow_phase,
+                BowDrawPhase::Drawing | BowDrawPhase::Holding | BowDrawPhase::Releasing
+            );
 
             self.tdm.player_move_dir = if !self.camera.first_person
                 && !bow_aiming
@@ -4403,7 +4548,7 @@ impl GameSession {
                 }
             }
 
-            if mlen > 0.001 || !self.player_grounded || self.camera.first_person {
+            if mlen > 0.001 || !self.player_grounded || self.camera.first_person || bow_tracking {
                 self.tdm.tip_active = false;
                 if let Some(ap) = self.anim_players.get_mut(self.world.player_ref_id.as_str()) {
                     ap.foot_lock_world_xz = [None, None];
@@ -4415,10 +4560,13 @@ impl GameSession {
                 (seat_yaw_deg.to_radians(), 1000.0)
             } else if self.camera.first_person {
                 (self.camera.yaw, 1000.0)
-            } else if bow_aiming || blocking_now {
-                let aim_yaw = if bow_aiming { arrow_yaw } else { combat_yaw };
+            } else if bow_tracking {
+                self.tdm.tip_active = false;
+                (arrow_yaw, -1.0)
+            } else if blocking_now {
+                let aim_yaw = combat_yaw;
                 if mlen > 0.001 {
-                    (aim_yaw, if bow_aiming { -1.0 } else { base_turn * 3.5 })
+                    (aim_yaw, base_turn * 3.5)
                 } else {
                     const TIP_LIMIT_RAD: f32 = 0.92;
                     let raw_diff = shortest_angle_diff_rad(prev_yaw, aim_yaw);
@@ -4540,7 +4688,9 @@ impl GameSession {
                 if blocking_now {
                     speed = (speed * 0.62).min(1.6);
                 } else if bow_aiming {
-                    speed *= 0.68;
+                    speed *= 0.65;
+                } else if self.swing_timer_s > 0.0 && self.swing_is_heavy {
+                    speed *= 0.85;
                 }
                 if self.player_grounded && !self.camera.first_person && yaw_diff.abs() > 2.35 && speed_norm > 0.5 {
                     speed *= 0.45;
@@ -4610,6 +4760,18 @@ impl GameSession {
             self.tdm.lean_roll_rad += (target_roll - self.tdm.lean_roll_rad) * lean_alpha;
             self.tdm.lean_pitch_rad += (target_pitch - self.tdm.lean_pitch_rad) * lean_alpha;
 
+            if self.player_grounded
+                && self.swing_timer_s > 0.0
+                && self.swing_is_heavy
+                && matches!(self.power_attack_dir, PowerAttackDir::Forward | PowerAttackDir::Sprint)
+            {
+                let prog = 1.0 - (self.swing_timer_s / self.tdm.swing_total_s.max(0.2));
+                if prog < 0.42 {
+                    let l_spd = if self.power_attack_dir == PowerAttackDir::Sprint { 4.4_f32 } else { 3.2_f32 };
+                    player.position[0] += combat_dir[0] * l_spd * dt;
+                    player.position[2] += combat_dir[2] * l_spd * dt;
+                }
+            }
             if !self.player_grounded {
                 self.active_seat_y.remove(self.world.player_ref_id.as_str());
                 self.active_seat_yaw_deg.remove(self.world.player_ref_id.as_str());
@@ -5072,6 +5234,11 @@ impl GameSession {
             let is_ragdolled = self.xpbd.actors.get(ai).is_some_and(|a| a.is_ragdolled());
             let use_stationary_foot_lock = !moving
                 && !(is_player && self.player_moving)
+                && !(is_player
+                    && matches!(
+                        self.bow_phase,
+                        BowDrawPhase::Drawing | BowDrawPhase::Holding | BowDrawPhase::Releasing
+                    ))
                 && !airborne_now
                 && !is_ragdolled
                 && !(is_player && self.camera.first_person)
@@ -5120,22 +5287,35 @@ impl GameSession {
                             is_left_arm_bone,
                         );
                     }
-                } else if let Some(clip) = self.assets.clips.get("sword_block") {
-                    pose.blend_clip_tracks_filtered(
-                        actor_skel,
-                        clip,
-                        clip.duration_s * 0.35,
-                        self.block_weight,
-                        is_upper_body_bone,
-                    );
+                } else {
+                    let guard_name = if self
+                        .hands
+                        .primary_drawn_weapon()
+                        .is_some_and(|w| w.is_heavy())
+                    {
+                        "combat_idle_2h"
+                    } else {
+                        "combat_idle_1h"
+                    };
+                    if let Some(clip) = self.assets.clips.get(guard_name) {
+                        pose.blend_clip_tracks_filtered(
+                            actor_skel,
+                            clip,
+                            self.time_s,
+                            self.block_weight,
+                            is_upper_body_bone,
+                        );
+                    }
                 }
             }
 
-
             if is_player && self.tdm.bow_aim_weight > 0.005 {
-                if let Some(clip) = self.assets.clips.get("archer_draw") {
-                    pose.blend_clip_tracks(actor_skel, clip, self.time_s, self.tdm.bow_aim_weight);
-                }
+                pose.apply_aim_yaw_pitch(
+                    actor_skel,
+                    self.tdm.bow_aim_yaw_residual_rad.clamp(-0.95, 0.95),
+                    self.tdm.bow_aim_pitch_rad,
+                    self.tdm.bow_aim_weight,
+                );
             }
             if is_player && self.player_grounded && matches!(ent.posture.as_str(), "standing" | "sneaking") {
                 apply_directional_lean(
@@ -5844,7 +6024,8 @@ impl GameSession {
                         let edy = crosshair_world[1] - self.last_player_left_hand_world[1];
                         let edz = crosshair_world[2] - self.last_player_left_hand_world[2];
                         let elen = (edx * edx + edy * edy + edz * edz).sqrt();
-                        if elen > 1e-3 {
+                        let efwd = edx * sight_dir[0] + edy * sight_dir[1] + edz * sight_dir[2];
+                        if elen > 1e-3 && efwd > 0.65 * elen {
                             [edx / elen, edy / elen, edz / elen]
                         } else {
                             sight_dir
@@ -5903,41 +6084,6 @@ impl GameSession {
                                     if actor_skel.socket_world_matrix(&wm, "left_hand").is_some()
                                         || actor_skel.bone_index("Hand.L").is_some()
                                     {
-                                        let world_mat = if self.tdm.bow_aim_weight > 0.12 {
-                                            // Sight-aligned upright Recurve Bow riser (+Z toward crosshair, +Y upright with 9 deg archer cant)
-                                            let f = exact_arrow_dir;
-                                            let (csy, ccy) = self.camera.yaw.sin_cos();
-                                            let cam_right = [-ccy, 0.0, csy];
-                                            let up_cant = [
-                                                -cam_right[0] * 0.16,
-                                                0.987,
-                                                -cam_right[2] * 0.16,
-                                            ];
-                                            let mut bx = [
-                                                up_cant[1] * f[2] - up_cant[2] * f[1],
-                                                up_cant[2] * f[0] - up_cant[0] * f[2],
-                                                up_cant[0] * f[1] - up_cant[1] * f[0],
-                                            ];
-                                            let bxl = (bx[0] * bx[0] + bx[1] * bx[1] + bx[2] * bx[2]).sqrt();
-                                            if bxl > 1e-4 {
-                                                bx = [bx[0] / bxl, bx[1] / bxl, bx[2] / bxl];
-                                            } else {
-                                                bx = [1.0, 0.0, 0.0];
-                                            }
-                                            let by = [
-                                                f[1] * bx[2] - f[2] * bx[1],
-                                                f[2] * bx[0] - f[0] * bx[2],
-                                                f[0] * bx[1] - f[1] * bx[0],
-                                            ];
-                                            let s = ent.scale;
-                                            let hp = self.last_player_left_hand_world;
-                                            [
-                                                bx[0] * s, bx[1] * s, bx[2] * s, 0.0,
-                                                by[0] * s, by[1] * s, by[2] * s, 0.0,
-                                                f[0] * s,  f[1] * s,  f[2] * s,  0.0,
-                                                hp[0],     hp[1],     hp[2],     1.0,
-                                            ]
-                                        } else {
                                         let mount_mat = actor_skel
                                             .socket_world_matrix(&wm, "left_hand")
                                             .or_else(|| {
@@ -5946,7 +6092,7 @@ impl GameSession {
                                                     .or_else(|| actor_skel.bone_index("WeaponHand.L"))
                                                     .map(|i| wm[i])
                                             });
-                                        if let Some(mm) = mount_mat {
+                                        let bone_mat = if let Some(mm) = mount_mat {
                                             let a_m = mat4_from_trs(
                                                 eq.attach_offset,
                                                 quat_from_euler_xyz_deg(eq.attach_euler_deg),
@@ -5966,7 +6112,75 @@ impl GameSession {
                                             mat4_mul(&equip_actor_m, &mat4_mul(&mm, &grip_m))
                                         } else {
                                             equip_actor_m
-                                        }
+                                        };
+                                        let aim_w = self.tdm.bow_aim_weight.clamp(0.0, 1.0);
+                                        let world_mat = if aim_w > 0.005 {
+                                            // Sight-aligned upright Recurve Bow riser (+Z toward crosshair, +Y upright with 9 deg archer cant).
+                                            // Derive horizontal left from camera yaw first so steep downward/upward aim never hits up×f gimbal lock.
+                                            let f = exact_arrow_dir;
+                                            let (csy, ccy) = self.camera.yaw.sin_cos();
+                                            let cam_left = [ccy, 0.0, -csy];
+                                            let d = cam_left[0] * f[0] + cam_left[1] * f[1] + cam_left[2] * f[2];
+                                            let mut bx0 = [
+                                                cam_left[0] - f[0] * d,
+                                                cam_left[1] - f[1] * d,
+                                                cam_left[2] - f[2] * d,
+                                            ];
+                                            let bx0_len = (bx0[0] * bx0[0] + bx0[1] * bx0[1] + bx0[2] * bx0[2]).sqrt();
+                                            if bx0_len > 1e-4 {
+                                                bx0 = [bx0[0] / bx0_len, bx0[1] / bx0_len, bx0[2] / bx0_len];
+                                            } else {
+                                                bx0 = [1.0, 0.0, 0.0];
+                                            }
+                                            let by0 = [
+                                                f[1] * bx0[2] - f[2] * bx0[1],
+                                                f[2] * bx0[0] - f[0] * bx0[2],
+                                                f[0] * bx0[1] - f[1] * bx0[0],
+                                            ];
+                                            let bx = [
+                                                bx0[0] * 0.987 - by0[0] * 0.16,
+                                                bx0[1] * 0.987 - by0[1] * 0.16,
+                                                bx0[2] * 0.987 - by0[2] * 0.16,
+                                            ];
+                                            let by = [
+                                                by0[0] * 0.987 + bx0[0] * 0.16,
+                                                by0[1] * 0.987 + bx0[1] * 0.16,
+                                                by0[2] * 0.987 + bx0[2] * 0.16,
+                                            ];
+                                            let aim_rot_m: Mat4 = [
+                                                bx[0], bx[1], bx[2], 0.0,
+                                                by[0], by[1], by[2], 0.0,
+                                                f[0],  f[1],  f[2],  0.0,
+                                                0.0,   0.0,   0.0,   1.0,
+                                            ];
+                                            let norm_col = |x: f32, y: f32, z: f32| -> [f32; 3] {
+                                                let l = (x * x + y * y + z * z).sqrt().max(1e-5);
+                                                [x / l, y / l, z / l]
+                                            };
+                                            let c0 = norm_col(bone_mat[0], bone_mat[1], bone_mat[2]);
+                                            let c1 = norm_col(bone_mat[4], bone_mat[5], bone_mat[6]);
+                                            let c2 = norm_col(bone_mat[8], bone_mat[9], bone_mat[10]);
+                                            let bone_rot_m: Mat4 = [
+                                                c0[0], c0[1], c0[2], 0.0,
+                                                c1[0], c1[1], c1[2], 0.0,
+                                                c2[0], c2[1], c2[2], 0.0,
+                                                0.0,   0.0,   0.0,   1.0,
+                                            ];
+                                            let q_blend = quat_slerp(
+                                                quat_from_mat4(&bone_rot_m),
+                                                quat_from_mat4(&aim_rot_m),
+                                                aim_w,
+                                            );
+                                            let hp = self.last_player_left_hand_world;
+                                            let pos = [
+                                                bone_mat[12] + (hp[0] - bone_mat[12]) * aim_w,
+                                                bone_mat[13] + (hp[1] - bone_mat[13]) * aim_w,
+                                                bone_mat[14] + (hp[2] - bone_mat[14]) * aim_w,
+                                            ];
+                                            let s = ent.scale;
+                                            mat4_from_trs(pos, q_blend, [s, s, s])
+                                        } else {
+                                            bone_mat
                                         };
                                         self.actor_equipped_draws.push(EquippedDraw {
                                             ref_id: eq.ref_id.clone(),
@@ -6106,6 +6320,33 @@ impl GameSession {
             }
             self.actor_palettes.insert(ref_id, pal);
         }
+
+        // Update smoothed water-ripple weight per actor (rises while moving, fades smoothly when still)
+        for ent in &self.world.entities {
+            if ent.kind != "Actor" {
+                continue;
+            }
+            let target = if let Some(prev) = self.actor_prev_world_pos.insert(ent.ref_id.clone(), ent.position) {
+                if dt > 1e-4 {
+                    let hspeed = (ent.position[0] - prev[0]).hypot(ent.position[2] - prev[2]) / dt;
+                    let vspeed = (ent.position[1] - prev[1]).abs() / dt;
+                    ((hspeed - 0.12) / 1.15)
+                        .clamp(0.0, 1.0)
+                        .max(((vspeed - 0.30) / 1.20).clamp(0.0, 1.0))
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let cur = self.actor_water_ripple.entry(ent.ref_id.clone()).or_insert(0.0);
+            let rate = if target > *cur { 7.5 } else { 1.8 };
+            *cur += (target - *cur) * (1.0 - (-rate * dt).exp());
+            if *cur < 0.004 && target <= 0.0 {
+                *cur = 0.0;
+            }
+        }
+
         if !self.world.pending_sfx.is_empty() {
             for sfx in self.world.pending_sfx.drain(..) {
                 let _ = self.audio.play_category(&sfx, player_now, player_now);
@@ -6828,6 +7069,332 @@ mod m234_tests {
         let mut sc_test = player_after.clone();
         sc_test.actor_scale = Some(1.18);
         assert!((actor_visual_scale(&sc_test) - 1.18).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn skyrim_combat_1h_2h_archery_and_shield_state_machine() {
+        let root = std::env::temp_dir().join(format!("oasis_skyrim_combat_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let plug = root.join("synth_combat.oesm");
+        for sub in [
+            "records/cells",
+            "records/actors",
+            "records/items",
+            "records/animations",
+            "records/physics",
+            "records/shaders",
+            "meshes/actors/humanoid/physics",
+            "meshes/actors/humanoid/animations",
+            "meshes/props",
+            "animations",
+            "shaders",
+            "scripts",
+        ] {
+            std::fs::create_dir_all(plug.join(sub)).unwrap();
+        }
+        std::fs::write(
+            plug.join("plugin.yaml"),
+            "schema_version: 1\nid: synth_combat\nkind: master\nversion: 0.1.0\nauthor: Test\nmasters: []\ndescription: Synthetic Skyrim Combat Test\n",
+        )
+        .unwrap();
+        std::fs::write(
+            plug.join("elements.yaml"),
+            "schema_version: 1\nelements:\n  - symbol: Si\n    name: Silicon\n    index: 0\n    category: metalloid\n    density_kg_m3: 2330.0\n    thermal_conductivity: 149.0\n    base_albedo_rgb: [0.5, 0.5, 0.5]\n    metallic: 0.0\n    roughness: 0.5\n    subsurface: 0.0\n    luminescence: 0.0\n    thin_film_iridescence: 0.0\n    oxidizes: false\n    pyrolyzes_to: null\n",
+        )
+        .unwrap();
+        let skel_def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.9, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.4, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.3, 0.0] },
+                BoneDef { name: "Hand.L".into(), parent: Some("Chest".into()), rest_pos: [0.35, 0.1, 0.35] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        std::fs::write(plug.join("meshes/actors/humanoid/skeleton.glb"), skel_def.to_glb_bytes()).unwrap();
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/physics/physics_rig.yaml"),
+            "schema_version: 1\nsubsteps: 4\nthresholds:\n  flinch_impulse_ns: 18.0\n  stumble_impulse_ns: 45.0\n  knockdown_impulse_ns: 115.0\n  auto_recover_delay_s: 0.85\nimpact_spring:\n  stiffness: 140.0\n  damping: 9.0\nbodies:\n  - { name: Pelvis, bone: Pelvis, offset: [0.0, 0.0, 0.0], half_height: 0.07, radius: 0.12, mass_share: 1.0 }\njoints: []\nnon_colliding_pairs: []\n",
+        ).unwrap();
+        std::fs::write(plug.join("meshes/actors/humanoid/physics/reactions.yaml"), "schema_version: 1\nrows: []\n").unwrap();
+        std::fs::write(
+            plug.join("meshes/actors/humanoid/animations/replacer_rules.yaml"),
+            "schema_version: 1\nrules:\n  - priority: 10\n    clip: combat_idle_1h\n    condition: {}\n",
+        ).unwrap();
+        for sh in ["elemental_pbr.wgsl", "shadow_depth.wgsl", "post_tonemap.wgsl", "hud_overlay.wgsl"] {
+            std::fs::write(plug.join("shaders").join(sh), "// synth\n").unwrap();
+        }
+        let box_glb = oasis_core::mesh_gen::gen_plush_cushion_glb().to_glb_bytes();
+        std::fs::write(plug.join("meshes/props/box.glb"), &box_glb).unwrap();
+        std::fs::write(plug.join("records/physics/phys.yaml"), "record_type: Physics\nlocal_id: 50\neditor_id: synth_combat:phys\ndata:\n  schema_version: 1\n  clothed_multipliers: { amplitude_scale: 0.7, stiffness_scale: 1.2, damping_scale: 1.1 }\n  regions: {}\n  morph_scores: {}\n  anatomy_chain: { spring_stiffness: 10.0, damping: 2.0, gravity_y: -9.8, buoyancy_acc: 4.0 }\n  wings: { spring_stiffness: 10.0, damping: 2.0, gravity_y: -2.0, flutter_hz: 1.0, flutter_amp_m: 0.0 }\n  cloth: { spring_stiffness: 10.0, damping: 2.0, wet_damping: 4.0, gravity_y: -9.8, wet_gravity_y: -12.0, wind_gain: 0.1 }\n").unwrap();
+        std::fs::write(plug.join("records/shaders/toon.yaml"), "record_type: Shader\nlocal_id: 60\neditor_id: synth_combat:toon\ndata:\n  feature: StylizedToon\n  enabled: false\n  settings: {}\n").unwrap();
+        std::fs::write(plug.join("records/actors/hero.yaml"), "record_type: Actor\nlocal_id: 201\neditor_id: synth_combat:actor_hero\ndata:\n  archetype: humanoid\n  height_m: 1.7\n  mind:\n    controller: player\n    default_posture: standing\n    packages: []\n  body_parts:\n    body:\n      material_mg: { Si: 50000 }\n").unwrap();
+        std::fs::write(plug.join("records/items/dummy.yaml"), "record_type: Item\nlocal_id: 101\neditor_id: synth_combat:dummy\ndata:\n  item_class: Misc\n  mesh_archetype: box\n  mesh_path: meshes/props/box.glb\n  dimensions_m: [0.3, 0.3, 0.3]\n  parts:\n    body:\n      material_mg: { Si: 1000 }\n").unwrap();
+        for (i, (cname, looping, dur)) in [
+            ("combat_idle_1h", true, 1.0_f32),
+            ("attack_1h_r", false, 0.8),
+            ("attack_1h_r_2", false, 1.1),
+            ("attack_1h_l", false, 0.8),
+            ("attack_1h_l_2", false, 1.1),
+            ("combat_idle_2h", true, 1.0),
+            ("attack_2h", false, 1.0),
+            ("attack_2h_rev", false, 1.0),
+            ("bow_idle", true, 1.0),
+            ("bow_draw", false, 0.6),
+            ("bow_hold", true, 1.0),
+            ("bow_release", false, 0.5),
+            ("idle_shield_loop", true, 1.0),
+            ("shield_dash", false, 0.6),
+        ]
+        .iter()
+        .enumerate()
+        {
+            std::fs::write(
+                plug.join("records/animations").join(format!("a_{cname}.yaml")),
+                format!(
+                    "record_type: Animation\nlocal_id: {}\neditor_id: synth_combat:anim_{cname}\ndata:\n  clip_name: {cname}\n  category: Combat\n  duration_s: {dur:.2}\n  looping: {}\n  full_body: true\n  tracks:\n    Chest:\n      - {{ time_s: 0.0, rot_deg: [0.0, 0.0, 0.0] }}\n      - {{ time_s: {dur:.2}, rot_deg: [0.0, 10.0, 0.0] }}\n",
+                    300 + i,
+                    looping
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            plug.join("records/cells/arena.yaml"),
+            "record_type: Cell\nlocal_id: 401\neditor_id: synth_combat:cell_arena\ndata:\n  interior: true\n  ambient_temp_k: 298.15\n  bounds_m: [14.0, 6.0, 14.0]\n  placed_refs:\n    - ref_id: player_01\n      base: synth_combat:actor_hero\n      position: [0.0, 0.0, 0.0]\n      is_player: true\n",
+        ).unwrap();
+        let lo = root.join("loadorder.yaml");
+        std::fs::write(&lo, "schema_version: 1\nactive_plugin: synth_combat.oesm\nplugins:\n  - path: synth_combat.oesm\n    enabled: true\n").unwrap();
+        let opak = root.join("combat.opak");
+        let rep = forge_pack::build_opak(&lo, &opak);
+        assert!(rep.ok, "build failed: {:?}", rep.validation.errors);
+
+        let mut sess = GameSession::new(&opak, &lo, "synth_combat:cell_arena", "http://127.0.0.1:5000".to_string()).unwrap();
+
+        let mk_weap = |id: &str, cls: WeaponClass, mass: f32| EquippedWeapon {
+            ref_id: id.into(),
+            base_editor_id: format!("synth:{id}"),
+            mesh_path: "meshes/props/box.glb".into(),
+            slot: if matches!(cls, WeaponClass::Bow | WeaponClass::Shield) { EquipSlot::LeftHand } else { EquipSlot::RightHand },
+            class: cls,
+            grip_offset: [0.0; 3],
+            grip_euler_deg: [0.0; 3],
+            attach_offset: [0.0; 3],
+            attach_euler_deg: [0.0; 3],
+            mass_kg: mass,
+        };
+        let sword = mk_weap("w_1h", WeaponClass::Short, 2.5);
+        let hammer = mk_weap("w_2h", WeaponClass::Long, 6.5);
+        let bow = mk_weap("w_bow", WeaponClass::Bow, 1.5);
+        let shield = mk_weap("w_sh", WeaponClass::Shield, 4.0);
+        assert_eq!(sword.hold_clip_name(), "combat_idle_1h");
+        assert_eq!(hammer.hold_clip_name(), "combat_idle_2h");
+        assert_eq!(bow.hold_clip_name(), "bow_idle");
+        assert_eq!(shield.hold_clip_name(), "idle_shield_loop");
+
+        // 1. 1H light attack buffered combo (attack_1h_r -> early chain attack_1h_r_2 -> timeout reset -> dual-wield LH combo)
+        sess.hands.equip_to_hand(HandItem::Weapon(sword.clone()), EquipHand::Right);
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        assert!(sess.swing_timer_s > 0.0);
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("attack_1h_r"));
+        assert!((sess.anim_players["player_01"].overlay_speed - 1.32).abs() < 1e-4);
+        assert!(sess.anim_players["player_01"].overlay_full_body);
+        sess.input.held_actions.insert(GameAction::Forward);
+        sess.step_frame(FIXED_DT);
+        assert!(!sess.anim_players["player_01"].overlay_full_body, "moving mid-swing must unlock legs");
+        sess.input.held_actions.clear();
+
+        // Advance past 30% and buffer second LMB click; must chain early into attack_1h_r_2
+        for _ in 0..15 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        assert!(sess.melee_queued.is_some(), "combo click after 25% must buffer");
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+            if sess.anim_players["player_01"].overlay_clip.as_deref() == Some("attack_1h_r_2") {
+                break;
+            }
+        }
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("attack_1h_r_2"));
+
+        // Finish Strike 2 and let combo window (0.65s) expire -> next click resets to Strike 1
+        sess.swing_timer_s = 0.0;
+        for _ in 0..48 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("attack_1h_r"));
+
+        // Dual-wield LH 2-strike combo (attack_1h_l -> attack_1h_l_2)
+        sess.swing_timer_s = 0.0;
+        sess.reset_melee_combo();
+        sess.hands.equip_to_hand(HandItem::Weapon(sword.clone()), EquipHand::Left);
+        sess.input.rmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.rmb_pressed = false;
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("attack_1h_l"));
+        for _ in 0..15 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.rmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.rmb_pressed = false;
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+            if sess.anim_players["player_01"].overlay_clip.as_deref() == Some("attack_1h_l_2") {
+                break;
+            }
+        }
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("attack_1h_l_2"));
+
+        // 2. 2H alternating attack_2h / attack_2h_rev + Forward Power Attack stamina cost
+        sess.swing_timer_s = 0.0;
+        sess.reset_melee_combo();
+        sess.hands.equip_to_hand(HandItem::Weapon(hammer.clone()), EquipHand::TwoHand);
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        let first_2h = sess.anim_players["player_01"].overlay_clip.clone();
+        sess.swing_timer_s = 0.0;
+        let stam_before = sess.world.player_sp;
+        sess.input.held_actions.insert(GameAction::Forward);
+        sess.lmb_hold_s = 0.30;
+        sess.step_frame(FIXED_DT);
+        sess.input.held_actions.clear();
+        let second_2h = sess.anim_players["player_01"].overlay_clip.clone();
+        assert_ne!(first_2h, second_2h, "2H swings must alternate attack_2h and attack_2h_rev");
+        assert!(sess.swing_is_heavy);
+        assert_eq!(sess.power_attack_dir, PowerAttackDir::Forward);
+        assert!(sess.world.player_sp < stam_before);
+
+        // 3. Shield block + bash retains shield_dash
+        sess.swing_timer_s = 0.0;
+        sess.hands.equip_to_hand(HandItem::Weapon(sword.clone()), EquipHand::Right);
+        sess.hands.equip_to_hand(HandItem::Weapon(shield.clone()), EquipHand::Left);
+        sess.input.rmb_held = true;
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        sess.input.rmb_held = false;
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("shield_dash"));
+
+        // 4. Bow draw -> hold -> RMB cancel (0 arrows used) -> draw & release (1 arrow used)
+        sess.swing_timer_s = 0.0;
+        sess.ammo_inventory.insert("core:proj_wooden_arrow".into(), 5);
+        sess.hands.equip_to_hand(HandItem::Weapon(bow.clone()), EquipHand::TwoHand);
+        sess.input.lmb_held = true;
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        assert_eq!(sess.bow_phase, BowDrawPhase::Drawing);
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("bow_draw"));
+        for _ in 0..45 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert_eq!(sess.bow_phase, BowDrawPhase::Holding);
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("bow_hold"));
+
+        // Standing still + panning cursor 25 deg (< 53 deg old deadzone) must continuously rotate actor toward camera
+        let yaw_before = sess.tdm.smooth_yaw_rad;
+        sess.camera.yaw += 0.44;
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(
+            (sess.tdm.smooth_yaw_rad - yaw_before).abs() > 0.25,
+            "bow draw while standing must continuously turn toward cursor (before={yaw_before}, after={})",
+            sess.tdm.smooth_yaw_rad
+        );
+
+        // Steep downward aim at feet (-85 deg) must keep yaw aligned with camera and bow transform finite
+        sess.camera.pitch = -1.48;
+        for _ in 0..20 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert!(
+            shortest_angle_diff_rad(sess.tdm.smooth_yaw_rad, sess.camera.yaw).abs() < 0.20,
+            "steep downward bow aim must not flip actor yaw"
+        );
+        let bow_draw = sess.actor_equipped_draws.iter().find(|d| d.ref_id == "w_bow").expect("drawn bow missing");
+        assert!(bow_draw.world_mat.iter().all(|v| v.is_finite()), "bow world_mat must stay finite on steep aim");
+        sess.camera.pitch = 0.0;
+
+        // Pressing Z (ReadyWeapon) while holding bow draw must cleanly release the draw stance
+        sess.input.pressed_actions.insert(GameAction::ReadyWeapon);
+        sess.step_frame(FIXED_DT);
+        assert!(sess.hands.sheathed);
+        assert_eq!(sess.bow_phase, BowDrawPhase::Idle);
+        assert!(sess.nocked_arrow.is_none());
+        assert!(
+            sess.anim_players["player_01"].overlay_clip.is_none(),
+            "pressing Z while drawing must clear bow_hold overlay, got {:?}",
+            sess.anim_players["player_01"].overlay_clip
+        );
+        sess.input.lmb_held = false;
+        sess.step_frame(FIXED_DT);
+        sess.hands.sheathed = false;
+        sess.input.lmb_held = true;
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        for _ in 0..45 {
+            sess.step_frame(FIXED_DT);
+        }
+        assert_eq!(sess.bow_phase, BowDrawPhase::Holding);
+
+        sess.input.rmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.rmb_pressed = false;
+        assert_eq!(sess.bow_phase, BowDrawPhase::Idle);
+        assert_eq!(sess.ammo_inventory.get("core:proj_wooden_arrow").copied(), Some(5));
+        sess.input.lmb_held = false;
+        sess.step_frame(FIXED_DT);
+
+        sess.input.lmb_held = true;
+        sess.input.lmb_pressed = true;
+        sess.step_frame(FIXED_DT);
+        sess.input.lmb_pressed = false;
+        for _ in 0..25 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.lmb_held = false;
+        sess.step_frame(FIXED_DT);
+        assert_eq!(sess.bow_phase, BowDrawPhase::Releasing);
+        assert_eq!(sess.anim_players["player_01"].overlay_clip.as_deref(), Some("bow_release"));
+        assert_eq!(sess.ammo_inventory.get("core:proj_wooden_arrow").copied(), Some(4));
+
+        // 5. Water ripple intensity fades toward 0 when still, rises when moving, fades back when still
+        for _ in 0..160 {
+            sess.step_frame(FIXED_DT);
+        }
+        let rip_idle = sess.actor_water_ripple.get("player_01").copied().unwrap_or(1.0);
+        assert!(rip_idle < 0.05, "stationary actor ripple must start settled < 0.05, got {rip_idle}");
+        sess.input.held_actions.insert(GameAction::Forward);
+        for _ in 0..30 {
+            sess.step_frame(FIXED_DT);
+        }
+        sess.input.held_actions.clear();
+        let rip_moving = sess.actor_water_ripple.get("player_01").copied().unwrap_or(0.0);
+        assert!(rip_moving > 0.5, "moving actor must raise ripple weight > 0.5, got {rip_moving}");
+        for _ in 0..160 {
+            sess.step_frame(FIXED_DT);
+        }
+        let rip_still = sess.actor_water_ripple.get("player_01").copied().unwrap_or(1.0);
+        assert!(rip_still < 0.05, "stationary actor ripple must fade < 0.05, got {rip_still}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

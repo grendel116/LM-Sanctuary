@@ -276,8 +276,13 @@ function renderActorPreviewBar(
 ) {
   const ap = state.actorPreview?.editorId === targetRecord.editor_id ? state.actorPreview : {};
   const morphs = { ...(targetRecord.data?.body_morphs || {}), ...(ap.morphs || {}) };
-  const fem = Number(morphs.female || 0);
-  const defaultH = fem >= 0.5 || targetRecord.data?.sex === 'female' ? 1.805 : 1.837;
+  const savedFem =
+    targetRecord.data?.body_morphs?.female != null
+      ? Math.max(0, Math.min(1, Number(targetRecord.data.body_morphs.female) || 0))
+      : targetRecord.data?.sex === 'female'
+        ? 1
+        : 0;
+  const defaultH = 1.803 - 0.101 * savedFem;
   const initialScaleRaw =
     targetRecord.data?.scale != null && Number(targetRecord.data.scale) > 0
       ? Number(targetRecord.data.scale)

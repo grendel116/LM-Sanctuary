@@ -112,14 +112,19 @@ rules:
     moving: true
     move_dir: right
 - priority: 30
-  clip: sword_idle
+  clip: combat_idle_1h
   condition:
     weapon_type: short
     moving: false
 - priority: 30
-  clip: sword_idle
+  clip: combat_idle_2h
   condition:
     weapon_type: long
+    moving: false
+- priority: 30
+  clip: bow_idle
+  condition:
+    weapon_type: bow
     moving: false
 - priority: 50
   clip: idle_breathe

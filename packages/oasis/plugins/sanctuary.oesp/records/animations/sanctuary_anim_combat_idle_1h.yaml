@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1900
+editor_id: sanctuary:anim_combat_idle_1h
+data:
+  clip_name: combat_idle_1h
+  category: Combat
+  duration_s: 1.3333
+  looping: true
+  full_body: true
+  clip_path: animations/combat_idle_1h.glb

@@ -322,7 +322,7 @@ export function intersectRayTriangle(orig, dir, ax, ay, az, bx, by, bz, cx, cy, 
   return t > 1e-4 ? t : null;
 }
 
-export function pickPlacedRef(rayOrigin, rayDir, placedRefs = [], recordsById = new Map()) {
+export function pickPlacedRef(rayOrigin, rayDir, placedRefs = [], recordsById = new Map(), maxWorldY = Infinity, cutawayXz = null) {
   let bestProp = null;
   let bestShell = null;
 
@@ -347,6 +347,14 @@ export function pickPlacedRef(rayOrigin, rayDir, placedRefs = [], recordsById = 
 
     const worldHit = add3([localO[0], localO[1], localO[2]], mulScalar3([localD[0], localD[1], localD[2]], localT));
     const worldPt = transformVec4(model, [worldHit[0], worldHit[1], worldHit[2], 1.0]);
+    if (Number.isFinite(maxWorldY) && worldPt[1] > maxWorldY) continue;
+    if (
+      cutawayXz &&
+      worldPt[1] > 0.05 &&
+      (worldPt[0] < cutawayXz[0] || worldPt[0] > cutawayXz[1] || worldPt[2] < cutawayXz[2] || worldPt[2] > cutawayXz[3])
+    ) {
+      continue;
+    }
     const worldDist = Math.hypot(worldPt[0] - rayOrigin[0], worldPt[1] - rayOrigin[1], worldPt[2] - rayOrigin[2]);
 
     const candidate = { refId: ref.ref_id, editorId: ref.base, t: worldDist };
@@ -366,7 +374,9 @@ export function pickRenderedDraw(
   draws = [],
   gpuMeshes = new Map(),
   placedRefs = [],
-  recordsById = new Map()
+  recordsById = new Map(),
+  maxWorldY = Infinity,
+  cutawayXz = null
 ) {
   let bestHit = null;
   const testedRefsWithMesh = new Set();
@@ -410,6 +420,25 @@ export function pickRenderedDraw(
         cullBack
       );
       if (t != null && t < bestLocalT) {
+        if (Number.isFinite(maxWorldY) || cutawayXz) {
+          const lx = localO[0] + localD[0] * t;
+          const ly = localO[1] + localD[1] * t;
+          const lz = localO[2] + localD[2] * t;
+          const worldY = model[1] * lx + model[5] * ly + model[9] * lz + model[13];
+          if (Number.isFinite(maxWorldY) && worldY > maxWorldY) continue;
+          if (cutawayXz && worldY > 0.05) {
+            const worldX = model[0] * lx + model[4] * ly + model[8] * lz + model[12];
+            const worldZ = model[2] * lx + model[6] * ly + model[10] * lz + model[14];
+            if (
+              worldX < cutawayXz[0] ||
+              worldX > cutawayXz[1] ||
+              worldZ < cutawayXz[2] ||
+              worldZ > cutawayXz[3]
+            ) {
+              continue;
+            }
+          }
+        }
         bestLocalT = t;
       }
     }
@@ -430,7 +459,7 @@ export function pickRenderedDraw(
 
   const unloadedRefs = placedRefs.filter((r) => r && !r.disabled && !testedRefsWithMesh.has(r.ref_id));
   if (unloadedRefs.length > 0) {
-    const fallbackHit = pickPlacedRef(rayOrigin, rayDir, unloadedRefs, recordsById);
+    const fallbackHit = pickPlacedRef(rayOrigin, rayDir, unloadedRefs, recordsById, maxWorldY, cutawayXz);
     if (fallbackHit && (!bestHit || fallbackHit.t < bestHit.t)) {
       bestHit = fallbackHit;
     }

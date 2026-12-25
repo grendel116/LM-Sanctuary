@@ -998,7 +998,7 @@ def load_actor_into_scene(
         st.slim = float(morphs.get("slim", 0.0))
         st.muscular = float(morphs.get("muscular", 0.0))
         st.large = float(morphs.get("large", 0.0))
-        default_h = 1.805 if st.female >= 0.5 else 1.837
+        default_h = 1.803 - 0.101 * max(0.0, min(1.0, float(st.female)))
         if data.get("scale") is not None and float(data.get("scale") or 0.0) > 0.0:
             raw_scale = float(data["scale"])
         elif data.get("height_m") is not None and float(data.get("height_m") or 0.0) > 0.4:
@@ -1272,7 +1272,7 @@ def export_actor_custom_meshes(
             clean_morphs[k] = round(v, 3)
 
     s = round(max(0.5, min(1.5, float(st.actor_scale))), 3)
-    base_h = 1.837 - 0.032 * max(0.0, min(1.0, float(st.female)))
+    base_h = 1.803 - 0.101 * max(0.0, min(1.0, float(st.female)))
 
     if scope == "head_parts":
         saved_state["body_meshes"] = dict(updated_body_meshes)

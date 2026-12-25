@@ -4,14 +4,18 @@ import fs from "node:fs";
 import {
   collectPreviewDraws,
   computeAttachmentSubRigPalette,
+  computeCellCeilingCutaway,
   computeHiddenBodySlots,
   resolveActorPartSpec,
   resolveActorSkinPaths,
+  resolveActorVisualScale,
   resolveDrawInstanceVisuals,
   resolveSlotUsesSkinPigment,
   resolveSocketWorldMat,
 } from "../../packages/oasis/web/renderer/webgpuViewport.js";
+import { pickRenderedDraw } from "../../packages/oasis/web/renderer/gizmoMath.js";
 import { renderObjectPreviewDrawer } from "../../packages/oasis/web/panels/objectPreviewDrawer.js";
+import { starterTemplateFor, syncCkModalDialog } from "../../packages/oasis/web/panels/ckModalDialogs.js";
 import {
   isolateObjectForForge,
   oasisStore,
@@ -235,7 +239,7 @@ test("Phase 1 isolated Actor, Apparel Item, and Animation previews honor height_
         editor_id: "synth:actor_hero",
         record_type: "Actor",
         data: {
-          height_m: 1.837,
+          height_m: 1.803,
           body_morphs: { muscular: 0.25 },
           body_meshes: {
             body: "meshes/actors/humanoid/body_base.glb",
@@ -275,7 +279,7 @@ test("Phase 1 isolated Actor, Apparel Item, and Animation previews honor height_
   const bodyDraw = actorRes.draws.find((d) => d.meshPath === "meshes/actors/humanoid/body_base.glb");
   assert.ok(bodyDraw);
   assert.equal(bodyDraw.morphWeights?.muscular, 1.0);
-  assert.ok(Math.abs(bodyDraw.scale[1] - 2.0 / 1.837) < 1e-3, `expected height_m scale ~1.089, got ${bodyDraw.scale[1]}`);
+  assert.ok(Math.abs(bodyDraw.scale[1] - 2.0 / 1.803) < 1e-3, `expected height_m scale ~1.109, got ${bodyDraw.scale[1]}`);
 
   // Verify computeHiddenBodySlots hides both canonical pelvis and legacy pelvis_attachment when waist_wrap is worn,
   // and resolveActorPartSpec resolves back/wings and pelvis/pelvis_attachment aliases cleanly
@@ -398,7 +402,7 @@ test("webgpuViewport end-to-end Cell, Actor, Apparel, Animation draw paths and m
     record_type: "Actor",
     data: {
       sex: "male",
-      height_m: 1.837,
+      height_m: 1.803,
       body_morphs: { muscular: 0.5 },
       body_parts: {
         body: { pigment_rgb: [1.0, 1.0, 1.0], finish_roughness: 0.5, material_mg: { Bio: 50000 } },
@@ -583,7 +587,7 @@ test("Actor preview sliders accumulate sequentially with preserved DOM nodes and
     record_type: "Actor",
     data: {
       sex: "female",
-      height_m: 1.805,
+      height_m: 1.702,
       body_morphs: { female: 1.0 },
       body_parts: {
         body: { pigment_rgb: [0.92, 0.77, 0.69], finish_roughness: 0.5, material_mg: { Bio: 44000 } },
@@ -813,6 +817,12 @@ test("Actor preview sliders accumulate sequentially with preserved DOM nodes and
     assert.equal(inpScale.value, "1");
     assert.equal(inpLarge.value, "0");
     assert.equal(inpFemale.value, "1");
+
+    // Verify resolveActorVisualScale applies scale after female height and uses 1.803 - 0.101 * female
+    const humanoidRec = { data: { body_meshes: { body: "meshes/actors/humanoid/body_base.glb" }, height_m: 1.702 } };
+    assert.ok(Math.abs(resolveActorVisualScale(humanoidRec, { female: 1.0 })[1] - 1.0) < 1e-4);
+    assert.ok(Math.abs(resolveActorVisualScale({ data: { body_meshes: { body: "meshes/actors/humanoid/body_base.glb" }, height_m: 1.7525 } }, { female: 0.5 })[1] - 1.0) < 1e-4);
+    assert.ok(Math.abs(resolveActorVisualScale({ data: { body_meshes: { body: "meshes/actors/humanoid/body_base.glb" }, scale: 1.15 } }, { female: 1.0 })[1] - 1.15) < 1e-4);
   } finally {
     oasisStore.set(prevState);
     globalThis.document = origDoc;
@@ -1041,7 +1051,7 @@ test("data-driven use_skin_pigment inherits actor skin pigment only when opted i
     editor_id: "synth:actor_skin_optin",
     record_type: "Actor",
     data: {
-      height_m: 1.837,
+      height_m: 1.803,
       body_parts: {
         body: { pigment_rgb: [0.87, 0.70, 0.60], finish_roughness: 0.5, material_mg: { Bio: 50000, H2O: 14000 } },
       },
@@ -1689,4 +1699,380 @@ test("Web Builder cloth_sim outfit shell updates live across Female/Large morph 
   assert.equal(wornClothDraw.slotName, "swimwear");
   assert.equal(wornClothDraw.yamlClothSim?.enabled, true);
   assert.ok(wornClothDraw.animEval?.paletteFloats, "expected animEval on isolated worn preview draw");
+});
+
+test("New Base Object modal uses full-width fields and populates CORE humanoid Actor defaults", () => {
+  const fem = starterTemplateFor("Actor", "synth:actor_female");
+  assert.equal(fem.sex, "female");
+  assert.equal(fem.scale, 1.0);
+  assert.equal(fem.height_m, 1.702);
+  assert.deepEqual(fem.body_morphs, { female: 1.0 });
+  assert.equal(fem.skeleton_path, "meshes/actors/humanoid/skeleton.glb");
+  assert.equal(fem.anim_rules_path, "meshes/actors/humanoid/animations/replacer_rules.yaml");
+  assert.deepEqual(fem.body_meshes, {
+    body: "meshes/actors/humanoid/body_base.glb",
+    head: "meshes/actors/humanoid/heads/head_default.glb",
+    eyes: "meshes/actors/humanoid/eyes/eyes_default.glb",
+  });
+  assert.equal(fem.body_parts?.eyes?.diffuse_map, "textures/actors/humanoid/eye_brown_d.png");
+  assert.deepEqual(fem.starting_outfit, []);
+
+  for (const rel of [
+    fem.skeleton_path,
+    fem.anim_rules_path,
+    fem.body_meshes.body,
+    fem.body_meshes.head,
+    fem.body_meshes.eyes,
+    fem.body_parts.eyes.diffuse_map,
+  ]) {
+    assert.ok(fs.existsSync(`packages/oasis/plugins/core.oesm/${rel}`), `Missing CORE asset on disk: ${rel}`);
+  }
+
+  const male = starterTemplateFor("Actor", "synth:actor_male", { sex: "male", controller: "program" });
+  assert.equal(male.sex, "male");
+  assert.equal(male.height_m, 1.803);
+  assert.deepEqual(male.body_morphs, {});
+  assert.equal(male.mind?.controller, "program");
+
+  const makeMockEl = (tag, doc) => {
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      ownerDocument: doc,
+      className: "",
+      style: {},
+      dataset: {},
+      attributes: {},
+      children: [],
+      listeners: new Map(),
+      _text: "",
+      hidden: false,
+      value: "",
+      open: false,
+      classList: {
+        toggle(cls, force) {
+          const set = new Set(String(el.className || "").split(/\s+/).filter(Boolean));
+          const has = set.has(cls);
+          const next = force === undefined ? !has : Boolean(force);
+          if (next) set.add(cls);
+          else set.delete(cls);
+          el.className = [...set].join(" ");
+          return next;
+        },
+        contains(cls) {
+          return String(el.className || "").split(/\s+/).filter(Boolean).includes(cls);
+        },
+      },
+      get textContent() {
+        return this._text;
+      },
+      set textContent(v) {
+        this._text = String(v);
+      },
+      setAttribute(k, v) {
+        this.attributes[k] = String(v);
+      },
+      getAttribute(k) {
+        return this.attributes[k];
+      },
+      addEventListener(type, fn) {
+        if (!this.listeners.has(type)) this.listeners.set(type, []);
+        this.listeners.get(type).push(fn);
+      },
+      dispatch(type, extra = {}) {
+        for (const fn of this.listeners.get(type) || []) fn({ target: this, preventDefault() {}, ...extra });
+      },
+      append(...nodes) {
+        for (const n of nodes) this.appendChild(n);
+      },
+      appendChild(n) {
+        this.children.push(n);
+        n.parentNode = this;
+        return n;
+      },
+      replaceChildren(...nodes) {
+        this.children = [];
+        for (const n of nodes) this.appendChild(n);
+      },
+      showModal() {
+        this.open = true;
+      },
+      close() {
+        this.open = false;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const match = (n) => {
+          if (sel.startsWith(".")) return String(n.className || "").split(/\s+/).includes(sel.slice(1));
+          const attrM = /^\[([^=\]]+)="([^"]+)"\]$/.exec(sel);
+          if (attrM) {
+            const [, attr, val] = attrM;
+            const dsKey = attr.startsWith("data-")
+              ? attr.slice(5).replace(/-([a-z])/g, (_m, c) => c.toUpperCase())
+              : null;
+            return dsKey ? n.dataset?.[dsKey] === val : n[attr] === val || n.attributes?.[attr] === val;
+          }
+          return String(n.tagName || "").toLowerCase() === sel.toLowerCase();
+        };
+        const walk = (node) => {
+          for (const ch of node.children || []) {
+            if (match(ch)) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return el;
+  };
+
+  const mockDoc = {
+    createElement(tag) {
+      return makeMockEl(tag, mockDoc);
+    },
+  };
+  const dialogEl = makeMockEl("dialog", mockDoc);
+  let createdPayload = null;
+
+  const origDoc = globalThis.document;
+  try {
+    globalThis.document = mockDoc;
+    syncCkModalDialog(dialogEl, {
+      state: {
+        activeModal: "object_create",
+        createObjectCategory: "Actor",
+        catalog: { active_plugin: "sanctuary.oesp", active_plugin_id: "sanctuary", records: [] },
+      },
+      onCreateObject: (payload) => {
+        createdPayload = payload;
+      },
+    });
+  } finally {
+    globalThis.document = origDoc;
+  }
+
+  assert.equal(dialogEl.open, true);
+  assert.equal(dialogEl.querySelectorAll(".oasis-ref-field").length, 0, "must not use narrow 68px .oasis-ref-field in modal");
+  assert.ok(dialogEl.querySelectorAll(".oasis-modal-field").length >= 2, "expected full-width .oasis-modal-field controls");
+
+  const catSel = dialogEl.querySelector('[data-field="create-category"]');
+  const idInp = dialogEl.querySelector('[data-field="create-editor-id"]');
+  const ta = dialogEl.querySelector(".oasis-code-editor");
+  const actorBar = dialogEl.querySelector(".oasis-create-actor-bar");
+  const femBtn = dialogEl.querySelector('[data-actor-preset="female"]');
+  const maleBtn = dialogEl.querySelector('[data-actor-preset="male"]');
+  const ctrlSel = dialogEl.querySelector('[data-actor-preset="controller"]');
+  const createBtn = dialogEl.querySelector('[data-ck-action="confirm-create-object"]');
+  assert.ok(catSel && idInp && ta && actorBar && femBtn && maleBtn && ctrlSel && createBtn);
+  assert.equal(femBtn.textContent, "Female");
+  assert.equal(maleBtn.textContent, "Male");
+  assert.equal(actorBar.querySelectorAll(".oasis-form-pill").length, 0, "must not show non-adjustable CORE pill");
+
+  // Switch preset from Female to Male and controller -> player
+  maleBtn.dispatch("click");
+  ctrlSel.value = "player";
+  ctrlSel.dispatch("change");
+  idInp.value = "sanctuary:actor_new_hero";
+  createBtn.dispatch("click");
+
+  assert.ok(createdPayload, "expected onCreateObject to be called");
+  assert.equal(createdPayload.editor_id, "sanctuary:actor_new_hero");
+  assert.equal(createdPayload.record_type, "Actor");
+  assert.equal(createdPayload.data.sex, "male");
+  assert.equal(createdPayload.data.height_m, 1.803);
+  assert.equal(createdPayload.data.mind?.controller, "player");
+  assert.equal(createdPayload.data.skeleton_path, "meshes/actors/humanoid/skeleton.glb");
+  assert.equal(createdPayload.data.body_meshes?.head, "meshes/actors/humanoid/heads/head_default.glb");
+});
+
+test("Cell ceiling cutaway hides roof refs, clips shader fragments, and skips clipped ceiling triangles on pick", () => {
+  // 1. Inside-room eye stays visible; outside/overhead/zoomed-out activates ceiling + near-wall cutaway
+  const inside = computeCellCeilingCutaway({
+    previewMode: "cell",
+    eye: [1.5, 2.2, 2.0],
+    camPitch: 0.25,
+    camDist: 4.5,
+    cellData: { bounds_m: [14, 6, 14] },
+  });
+  assert.deepEqual(inside, { hideCeiling: false, ceilingClipY: null, cutawayXz: [-1e6, 1e6, -1e6, 1e6] });
+
+  const overhead = computeCellCeilingCutaway({
+    previewMode: "cell",
+    eye: [0.0, 5.2, 3.0],
+    camPitch: 0.44,
+    camDist: 9.8,
+    cellData: { bounds_m: [14, 6, 14] },
+  });
+  assert.equal(overhead.hideCeiling, true);
+  assert.equal(overhead.ceilingClipY, 4.38);
+  assert.deepEqual(overhead.cutawayXz, [-1e6, 1e6, -1e6, 1e6]);
+
+  const zoomedOutSouthWest = computeCellCeilingCutaway({
+    previewMode: "cell",
+    eye: [-8.2, 3.2, 8.2],
+    camPitch: 0.72,
+    camDist: 10.5,
+    cellData: { bounds_m: [14, 6, 14], interior: true },
+  });
+  assert.equal(zoomedOutSouthWest.hideCeiling, true);
+  assert.equal(zoomedOutSouthWest.ceilingClipY, 4.38);
+  assert.ok(Math.abs(zoomedOutSouthWest.cutawayXz[0] - -6.38) < 1e-4);
+  assert.equal(zoomedOutSouthWest.cutawayXz[1], 1e6);
+  assert.equal(zoomedOutSouthWest.cutawayXz[2], -1e6);
+  assert.ok(Math.abs(zoomedOutSouthWest.cutawayXz[3] - 6.38) < 1e-4);
+
+  const manualHide = computeCellCeilingCutaway({
+    previewMode: "cell",
+    eye: [1.0, 1.5, 1.0],
+    camPitch: 0.2,
+    camDist: 3.0,
+    activePlane: 0,
+    hideAbovePlane: true,
+  });
+  assert.deepEqual(manualHide, { hideCeiling: true, ceilingClipY: 3.0, cutawayXz: [-1e6, 1e6, -1e6, 1e6] });
+
+  const objectMode = computeCellCeilingCutaway({
+    previewMode: "object",
+    eye: [0, 12, 10],
+    camPitch: 1.0,
+    camDist: 15,
+  });
+  assert.deepEqual(objectMode, { hideCeiling: false, ceilingClipY: null, cutawayXz: [-1e6, 1e6, -1e6, 1e6] });
+
+  // 2. collectPreviewDraws filters is_roof / building_role='roof' when hideCeiling=true
+  const synthCatalog = {
+    records: [
+      { editor_id: "synth:floor_tile", record_type: "Prefab", data: { building_role: "floor", mesh_path: "meshes/synth_floor.glb" } },
+      { editor_id: "synth:roof_slab", record_type: "Prefab", data: { building_role: "roof", mesh_path: "meshes/synth_roof.glb" } },
+      { editor_id: "synth:arch_vault", record_type: "Object", data: { mesh_path: "meshes/synth_vault.glb" } },
+      {
+        editor_id: "synth:cell_cutaway",
+        record_type: "Cell",
+        data: {
+          bounds_m: [14, 6, 14],
+          placed_refs: [
+            { ref_id: "ref_floor", base: "synth:floor_tile", position: [0, 0, 0], is_roof: false },
+            { ref_id: "ref_roof", base: "synth:roof_slab", position: [0, 3, 0], is_roof: false },
+            { ref_id: "ref_vault", base: "synth:arch_vault", position: [0, 4.5, 0], is_roof: true },
+          ],
+        },
+      },
+    ],
+  };
+  const visible = collectPreviewDraws({ catalog: synthCatalog, previewMode: "cell", activeCellId: "synth:cell_cutaway", hideCeiling: false });
+  assert.deepEqual(visible.effectiveRefs.map((r) => r.ref_id), ["ref_floor", "ref_roof", "ref_vault"]);
+  const culled = collectPreviewDraws({ catalog: synthCatalog, previewMode: "cell", activeCellId: "synth:cell_cutaway", hideCeiling: true });
+  assert.deepEqual(culled.effectiveRefs.map((r) => r.ref_id), ["ref_floor"]);
+
+  // 3. pickRenderedDraw skips clipped ceiling (> maxWorldY) and clipped near-wall triangles (cutawayXz)
+  const mockMeshes = new Map([
+    [
+      "ceil::",
+      {
+        bounds: { min: [-2, 4.8, -2], max: [2, 5.2, 2] },
+        positions: new Float32Array([-2, 5, -2, -2, 5, 2, 2, 5, 2, 2, 5, -2]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+    [
+      "south_wall::",
+      {
+        bounds: { min: [-2, 0.2, 6.4], max: [2, 3.5, 7.0] },
+        positions: new Float32Array([-2, 0.5, 6.7, 2, 0.5, 6.7, 2, 3.5, 6.7, -2, 3.5, 6.7]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+    [
+      "floor::",
+      {
+        bounds: { min: [-2, -0.1, -2], max: [2, 0.1, 2] },
+        positions: new Float32Array([-2, 0, -2, -2, 0, 2, 2, 0, 2, 2, 0, -2]),
+        indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+      },
+    ],
+  ]);
+  const pickDraws = [
+    { refId: "ref_roof_mesh", editorId: "synth:roof_slab", _meshKey: "ceil::", pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1] },
+    { refId: "ref_floor_mesh", editorId: "synth:floor_tile", _meshKey: "floor::", pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1] },
+  ];
+  assert.equal(pickRenderedDraw([0, 10, 0], [0, -1, 0], pickDraws, mockMeshes, [], new Map(), Infinity)?.refId, "ref_roof_mesh");
+  assert.equal(pickRenderedDraw([0, 10, 0], [0, -1, 0], pickDraws, mockMeshes, [], new Map(), 4.38)?.refId, "ref_floor_mesh");
+
+  const wallPickDraws = [
+    { refId: "ref_south_wall", editorId: "synth:south_wall", _meshKey: "south_wall::", pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1] },
+    { refId: "ref_floor_mesh", editorId: "synth:floor_tile", _meshKey: "floor::", pos: [0, 0, 0], rotDeg: [0, 0, 0], scale: [1, 1, 1] },
+  ];
+  assert.equal(pickRenderedDraw([0, 3.0, 9.0], [0, -0.35, -1.0], wallPickDraws, mockMeshes, [], new Map(), 4.38, [-1e6, 1e6, -1e6, 1e6])?.refId, "ref_south_wall");
+  assert.equal(pickRenderedDraw([0, 3.0, 9.0], [0, -0.35, -1.0], wallPickDraws, mockMeshes, [], new Map(), 4.38, [-1e6, 1e6, -1e6, 6.38])?.refId, "ref_floor_mesh");
+
+  // 4. ELEMENTAL_PBR_WGSL includes cutaway_xz, guarded tangent orthogonalization, and post-fs_shade clip discard
+  assert.ok(ELEMENTAL_PBR_WGSL.includes("cutaway_xz: vec4<f32>"));
+  assert.ok(ELEMENTAL_PBR_WGSL.includes("var t_orth = raw_t - N * dot(N, raw_t);"), "missing guarded tangent orthogonalization");
+  const fsMainIdx = ELEMENTAL_PBR_WGSL.indexOf("fn fs_main(");
+  const fsCutoutIdx = ELEMENTAL_PBR_WGSL.indexOf("fn fs_cutout(");
+  assert.ok(fsMainIdx > 0 && fsCutoutIdx > fsMainIdx);
+  const mainBody = ELEMENTAL_PBR_WGSL.slice(fsMainIdx, fsCutoutIdx);
+  const cutoutBody = ELEMENTAL_PBR_WGSL.slice(fsCutoutIdx);
+  for (const body of [mainBody, cutoutBody]) {
+    assert.ok(body.includes("fs_shade(in)"), "clip check must follow fs_shade uniform control flow");
+    assert.ok(body.includes("frame.fx_flags.z > 1.5"), "missing ceiling clip threshold check");
+    assert.ok(body.includes("frame.cutaway_xz"), "missing near-wall cutaway_xz check");
+    assert.ok(body.includes("discard;"), "missing discard in fragment entry");
+  }
+
+  // 5. parseGlb computes orthogonal fallback tangents when TANGENT attribute is omitted (including ±X normals)
+  const posArr = new Float32Array([0, 0, 0, 0, 1, 0, 0, 0, 1]);
+  const nrmArr = new Float32Array([-1, 0, 0, -1, 0, 0, 1, 0, 0]);
+  const idxArr = new Uint16Array([0, 1, 2]);
+  const binChunk = Buffer.concat([Buffer.from(posArr.buffer), Buffer.from(nrmArr.buffer), Buffer.from(idxArr.buffer)]);
+  const binPad = (4 - (binChunk.length % 4)) % 4;
+  const paddedBin = Buffer.concat([binChunk, Buffer.alloc(binPad)]);
+  const gltfJson = JSON.stringify({
+    asset: { version: "2.0" },
+    buffers: [{ byteLength: paddedBin.length }],
+    bufferViews: [
+      { buffer: 0, byteOffset: 0, byteLength: posArr.byteLength },
+      { buffer: 0, byteOffset: posArr.byteLength, byteLength: nrmArr.byteLength },
+      { buffer: 0, byteOffset: posArr.byteLength + nrmArr.byteLength, byteLength: idxArr.byteLength },
+    ],
+    accessors: [
+      { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [0, 0, 0], max: [0, 1, 1] },
+      { bufferView: 1, componentType: 5126, count: 3, type: "VEC3" },
+      { bufferView: 2, componentType: 5123, count: 3, type: "SCALAR" },
+    ],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2 }] }],
+    nodes: [{ mesh: 0 }],
+    scenes: [{ nodes: [0] }],
+    scene: 0,
+  });
+  const jsonBuf = Buffer.from(gltfJson, "utf8");
+  const jsonPad = (4 - (jsonBuf.length % 4)) % 4;
+  const paddedJson = Buffer.concat([jsonBuf, Buffer.alloc(jsonPad, 0x20)]);
+  const totalLen = 12 + 8 + paddedJson.length + 8 + paddedBin.length;
+  const glbBuf = Buffer.alloc(totalLen);
+  glbBuf.write("glTF", 0, 4, "ascii");
+  glbBuf.writeUInt32LE(2, 4);
+  glbBuf.writeUInt32LE(totalLen, 8);
+  glbBuf.writeUInt32LE(paddedJson.length, 12);
+  glbBuf.writeUInt32LE(0x4e4f534a, 16);
+  paddedJson.copy(glbBuf, 20);
+  const binHdrOff = 20 + paddedJson.length;
+  glbBuf.writeUInt32LE(paddedBin.length, binHdrOff);
+  glbBuf.writeUInt32LE(0x004e4942, binHdrOff + 4);
+  paddedBin.copy(glbBuf, binHdrOff + 8);
+  const parsedNoTan = parseGlb(glbBuf.buffer.slice(glbBuf.byteOffset, glbBuf.byteOffset + glbBuf.byteLength));
+  for (let i = 0; i < 3; i += 1) {
+    const nx = parsedNoTan.normals[i * 3];
+    const ny = parsedNoTan.normals[i * 3 + 1];
+    const nz = parsedNoTan.normals[i * 3 + 2];
+    const tx = parsedNoTan.tangents[i * 4];
+    const ty = parsedNoTan.tangents[i * 4 + 1];
+    const tz = parsedNoTan.tangents[i * 4 + 2];
+    const dot = nx * tx + ny * ty + nz * tz;
+    assert.ok(Math.abs(dot) < 1e-4, `tangent[${i}] parallel to ±X normal: dot=${dot}`);
+    assert.ok(Math.abs(Math.hypot(tx, ty, tz) - 1.0) < 1e-4);
+  }
 });

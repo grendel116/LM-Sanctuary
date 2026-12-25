@@ -1711,6 +1711,7 @@ pub struct AnimGraphPlayer {
     pub overlay_time: f32,
     pub overlay_loop: bool,
     pub overlay_weight: f32,
+    pub overlay_speed: f32,
     pub overlay_full_body: bool,
     pub overlay_hold_end: bool,
     pub overlay_no_fade_in: bool,
@@ -1741,6 +1742,7 @@ impl Default for AnimGraphPlayer {
             overlay_time: 0.0,
             overlay_loop: true,
             overlay_weight: 0.0,
+            overlay_speed: 1.0,
             overlay_full_body: false,
             overlay_hold_end: false,
             overlay_no_fade_in: false,
@@ -1812,9 +1814,27 @@ impl AnimGraphPlayer {
             self.overlay_time = 0.0;
             self.overlay_loop = looping;
             self.overlay_weight = 1.0;
+            self.overlay_speed = 1.0;
             self.overlay_full_body = false;
             self.overlay_no_fade_in = false;
         }
+    }
+
+    pub fn trigger_overlay_loop(&mut self, clip_name: &str, full_body: bool, no_fade_in: bool) {
+        if self.overlay_clip.as_deref() != Some(clip_name) || !self.overlay_loop {
+            self.overlay_clip = Some(clip_name.to_string());
+            self.overlay_time = 0.0;
+            self.overlay_loop = true;
+            self.overlay_weight = 1.0;
+            self.overlay_speed = 1.0;
+            self.overlay_full_body = full_body;
+            self.overlay_hold_end = false;
+            self.overlay_no_fade_in = no_fade_in;
+        }
+    }
+
+    pub fn set_overlay_speed(&mut self, speed: f32) {
+        self.overlay_speed = speed.clamp(0.25, 3.0);
     }
 
     pub fn trigger_action(&mut self, clip_name: &str, full_body: bool) {
@@ -1822,6 +1842,7 @@ impl AnimGraphPlayer {
         self.overlay_time = 0.0;
         self.overlay_loop = false;
         self.overlay_weight = 1.0;
+        self.overlay_speed = 1.0;
         self.overlay_full_body = full_body;
         self.overlay_hold_end = false;
         self.overlay_no_fade_in = false;
@@ -1843,6 +1864,7 @@ impl AnimGraphPlayer {
         self.overlay_time = 0.0;
         self.overlay_loop = false;
         self.overlay_weight = 1.0;
+        self.overlay_speed = 1.0;
         self.overlay_full_body = full_body;
         self.overlay_hold_end = hold_end;
         self.overlay_no_fade_in = no_fade_in;
@@ -1861,6 +1883,7 @@ impl AnimGraphPlayer {
     pub fn clear_overlay(&mut self) {
         self.overlay_clip = None;
         self.overlay_weight = 0.0;
+        self.overlay_speed = 1.0;
         self.overlay_full_body = false;
         self.overlay_hold_end = false;
         self.overlay_no_fade_in = false;
@@ -2001,7 +2024,7 @@ impl AnimGraphPlayer {
 
         if let Some(ov_name) = self.overlay_clip.clone() {
             if let Some(ov_clip) = clips.get(&ov_name) {
-                self.overlay_time += dt;
+                self.overlay_time += eff_dt * self.overlay_speed;
                 if !self.overlay_loop && self.overlay_time >= ov_clip.duration_s {
                     if self.overlay_hold_end {
                         self.overlay_time = (ov_clip.duration_s - 0.01).max(0.0);
@@ -2028,14 +2051,40 @@ impl AnimGraphPlayer {
                         pose = pose.blend(&ov_pose, w, skel.names.len());
                     } else {
                         // Partial-body overlay: ONLY blend upper-body bones explicitly keyed in `ov_clip.tracks`
-                        // so attacks never drive lower-body / leg bones during movement.
+                        // so attacks never drive lower-body / leg bones during movement, while compensating
+                        // for any Pelvis Y-yaw offset between base locomotion and the combat clip.
+                        let pelv_idx = skel.bone_index("Pelvis");
+                        let q_pelvis_comp = pelv_idx.and_then(|pi| {
+                            let has_pelv = ov_clip.tracks.keys().any(|tk| {
+                                tk == &skel.names[pi] || skel.resolve_bone_name(tk) == Some(skel.names[pi].as_str())
+                            });
+                            if !has_pelv {
+                                return None;
+                            }
+                            let bf = quat_rotate_vec3(pose.local_rot[pi], [0.0, 0.0, 1.0]);
+                            let of = quat_rotate_vec3(ov_pose.local_rot[pi], [0.0, 0.0, 1.0]);
+                            let by = bf[0].atan2(bf[2]);
+                            let oy = of[0].atan2(of[2]);
+                            let mut dy = (oy - by + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+                            dy = dy.clamp(-0.95, 0.95);
+                            Some(quat_from_axis_angle([0.0, 1.0, 0.0], dy))
+                        });
                         for bname in ov_clip.tracks.keys() {
                             if !is_upper_body_bone(bname) {
                                 continue;
                             }
                             if let Some(bi) = skel.bone_index(bname) {
+                                let target_rot = if let (Some(pi), Some(qc)) = (pelv_idx, q_pelvis_comp) {
+                                    if skel.parent_indices[bi] == Some(pi) {
+                                        quat_normalize(quat_mul(qc, ov_pose.local_rot[bi]))
+                                    } else {
+                                        ov_pose.local_rot[bi]
+                                    }
+                                } else {
+                                    ov_pose.local_rot[bi]
+                                };
                                 pose.local_rot[bi] =
-                                    quat_slerp(pose.local_rot[bi], ov_pose.local_rot[bi], w);
+                                    quat_slerp(pose.local_rot[bi], target_rot, w);
                                 for axis in 0..3 {
                                     pose.local_pos[bi][axis] +=
                                         (ov_pose.local_pos[bi][axis] - pose.local_pos[bi][axis]) * w;
@@ -2552,6 +2601,60 @@ impl SkeletonPose {
     }
 
 
+    /// Distribute actor-space yaw and vertical aim pitch across `Spine1`, `Chest`, and `Head`.
+    /// Injects actor-space rotations through each bone's live parent chain so sideways
+    /// stances (e.g. `bow_hold`) pitch and yaw cleanly without torso roll.
+    pub fn apply_aim_yaw_pitch(
+        &mut self,
+        skel: &CompiledSkeleton,
+        yaw_rad: f32,
+        pitch_rad: f32,
+        weight: f32,
+    ) {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return;
+        }
+        let yaw = yaw_rad.clamp(-1.05, 1.05) * w;
+        let pitch = pitch_rad.clamp(-0.78, 0.78) * w;
+        if yaw.abs() <= 1e-4 && pitch.abs() <= 1e-4 {
+            return;
+        }
+        for (bname, share) in [("Spine1", 0.30_f32), ("Chest", 0.45), ("Head", 0.25)] {
+            let Some(bi) = skel.bone_index(bname) else {
+                continue;
+            };
+            let mut chain = [0usize; 16];
+            let mut depth = 0usize;
+            let mut cur = skel.parent_indices[bi];
+            while let Some(pi) = cur {
+                if depth >= chain.len() {
+                    break;
+                }
+                chain[depth] = pi;
+                depth += 1;
+                cur = skel.parent_indices[pi];
+            }
+            let mut q_parent_world = quat_identity();
+            for k in (0..depth).rev() {
+                q_parent_world = quat_normalize(quat_mul(q_parent_world, self.local_rot[chain[k]]));
+            }
+            let q_yaw = quat_from_axis_angle([0.0, 1.0, 0.0], yaw * share);
+            let q_pitch = quat_from_axis_angle([1.0, 0.0, 0.0], -pitch * share);
+            let q_actor = quat_normalize(quat_mul(q_yaw, q_pitch));
+            let q_local_delta = quat_normalize(quat_mul(
+                quat_conj(q_parent_world),
+                quat_mul(q_actor, q_parent_world),
+            ));
+            self.local_rot[bi] = quat_normalize(quat_mul(q_local_delta, self.local_rot[bi]));
+        }
+    }
+
+    /// Distribute vertical aim pitch across `Spine1`, `Chest`, and `Head` for bow/block aiming.
+    pub fn apply_aim_pitch(&mut self, skel: &CompiledSkeleton, pitch_rad: f32, weight: f32) {
+        self.apply_aim_yaw_pitch(skel, 0.0, pitch_rad, weight);
+    }
+
     /// Blend a partial-body `AnimationClip` over the current pose, filtering keyed bones with `allow_bone`.
     pub fn blend_clip_tracks_filtered<F: FnMut(&str) -> bool>(
         &mut self,
@@ -3058,5 +3161,164 @@ mod tests {
         for k in 0..4 {
             assert!((pose_end.local_rot[chest_i][k] - held_ref.local_rot[chest_i][k]).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn overlay_speed_loop_and_aim_pitch_work() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.90, 0.0] },
+                BoneDef { name: "Spine1".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.20, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine1".into()), rest_pos: [0.0, 0.20, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.20, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+        let q0 = [0.0, 0.0, 0.0, 1.0];
+        let q1 = quat_from_axis_angle([0.0, 1.0, 0.0], 0.8);
+        let mut tracks = BTreeMap::new();
+        tracks.insert(
+            "Chest".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q0), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 0.5, rot_deg: [0.0; 3], rot_quat: Some(q1), pos_offset: [0.0; 3] },
+            ],
+        );
+        let mut clips = BTreeMap::new();
+        clips.insert(
+            "hold_loop".into(),
+            AnimationClip {
+                schema_version: 1,
+                name: "hold_loop".into(),
+                duration_s: 0.5,
+                looping: true,
+                tracks,
+            },
+        );
+        let mut ap = AnimGraphPlayer::default();
+        ap.set_base_clip("missing");
+        ap.trigger_overlay_loop("hold_loop", true, true);
+        ap.set_overlay_speed(2.0);
+        assert!(!ap.is_action_active(), "looping overlay is not a one-shot action");
+        let _ = ap.step_and_evaluate(&skel, &clips, 0.15);
+        assert!((ap.overlay_time - 0.30).abs() < 1e-4, "overlay_speed=2.0 must advance 0.30s in 0.15s dt");
+
+        let mut pose = ap.step_and_evaluate(&skel, &clips, 0.0);
+        let spine_i = skel.bone_index("Spine1").unwrap();
+        let before = pose.local_rot[spine_i];
+        pose.apply_aim_pitch(&skel, 0.4, 1.0);
+        assert_ne!(pose.local_rot[spine_i], before, "aim pitch must rotate Spine1");
+
+        // Sideways archery stance (Spine1 turned +90 deg around Y, Head counter-rotated -90 deg
+        // to keep facing actor +Z) must pitch actor +Z upward (+Y) and yaw toward +X left.
+        let chest_i = skel.bone_index("Chest").unwrap();
+        let head_i = skel.bone_index("Head").unwrap();
+        let bone_world_rot = |pose: &SkeletonPose, target: usize| -> Quat {
+            let mut chain = [0usize; 8];
+            let mut n = 0usize;
+            let mut cur = Some(target);
+            while let Some(bi) = cur {
+                chain[n] = bi;
+                n += 1;
+                cur = skel.parent_indices[bi];
+            }
+            let mut q = quat_identity();
+            for k in (0..n).rev() {
+                q = quat_normalize(quat_mul(q, pose.local_rot[chain[k]]));
+            }
+            q
+        };
+        let mut p_pitch = SkeletonPose::from_rest(&skel);
+        p_pitch.local_rot[spine_i] = quat_from_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_2);
+        p_pitch.local_rot[head_i] = quat_from_axis_angle([0.0, 1.0, 0.0], -std::f32::consts::FRAC_PI_2);
+        p_pitch.apply_aim_yaw_pitch(&skel, 0.0, 0.5, 1.0);
+        // Sideways archery stance (Spine1 turned +90 deg around Y -> Chest local -X faces actor +Z;
+        // Head counter-rotated -90 deg -> Head local +Z faces actor +Z) must pitch both Chest's
+        // actor +Z axis (-X local) and Head's actor +Z axis (+Z local) upward (+Y) without roll.
+        let chest_aim = quat_rotate_vec3(bone_world_rot(&p_pitch, chest_i), [-1.0, 0.0, 0.0]);
+        let head_aim = quat_rotate_vec3(bone_world_rot(&p_pitch, head_i), [0.0, 0.0, 1.0]);
+        assert!(chest_aim[1] > 0.34, "sideways bow torso pitch must lift actor +Z upward, got {:?}", chest_aim);
+        assert!(head_aim[1] > 0.44, "sideways bow head pitch must lift +Z upward, got {:?}", head_aim);
+
+        let mut p_yaw = SkeletonPose::from_rest(&skel);
+        p_yaw.apply_aim_yaw_pitch(&skel, 0.5, 0.0, 1.0);
+        let fwd_yaw = quat_rotate_vec3(bone_world_rot(&p_yaw, head_i), [0.0, 0.0, 1.0]);
+        assert!(fwd_yaw[0] > 0.40, "positive yaw must turn head +Z toward +X left, got {:?}", fwd_yaw);
+    }
+
+    #[test]
+    fn upper_body_overlay_compensates_pelvis_yaw_during_locomotion() {
+        let def = SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Pelvis".into(), parent: None, rest_pos: [0.0, 0.90, 0.0] },
+                BoneDef { name: "Spine1".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.20, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Spine1".into()), rest_pos: [0.0, 0.20, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        };
+        let skel = CompiledSkeleton::from_def(&def).unwrap();
+        let q_id = [0.0, 0.0, 0.0, 1.0];
+        let q_pelv = quat_from_axis_angle([0.0, 1.0, 0.0], -0.70);
+        let q_sp = quat_from_axis_angle([0.0, 1.0, 0.0], 0.70);
+
+        let mut base_tracks = BTreeMap::new();
+        base_tracks.insert(
+            "Pelvis".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q_id), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 1.0, rot_deg: [0.0; 3], rot_quat: Some(q_id), pos_offset: [0.0; 3] },
+            ],
+        );
+        let mut ov_tracks = BTreeMap::new();
+        ov_tracks.insert(
+            "Pelvis".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q_pelv), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 1.0, rot_deg: [0.0; 3], rot_quat: Some(q_pelv), pos_offset: [0.0; 3] },
+            ],
+        );
+        ov_tracks.insert(
+            "Spine1".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q_sp), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 1.0, rot_deg: [0.0; 3], rot_quat: Some(q_sp), pos_offset: [0.0; 3] },
+            ],
+        );
+        ov_tracks.insert(
+            "Chest".to_string(),
+            vec![
+                BoneKeyframe { time_s: 0.0, rot_deg: [0.0; 3], rot_quat: Some(q_id), pos_offset: [0.0; 3] },
+                BoneKeyframe { time_s: 1.0, rot_deg: [0.0; 3], rot_quat: Some(q_id), pos_offset: [0.0; 3] },
+            ],
+        );
+        let mut clips = BTreeMap::new();
+        clips.insert("loco".into(), AnimationClip { schema_version: 1, name: "loco".into(), duration_s: 1.0, looping: true, tracks: base_tracks });
+        clips.insert("atk".into(), AnimationClip { schema_version: 1, name: "atk".into(), duration_s: 1.0, looping: false, tracks: ov_tracks });
+
+        let mut ap = AnimGraphPlayer::default();
+        ap.set_base_clip("loco");
+        ap.trigger_action_chained("atk", false, false, true);
+        let pose = ap.step_and_evaluate(&skel, &clips, 0.25);
+
+        let pelv_i = skel.bone_index("Pelvis").unwrap();
+        let sp_i = skel.bone_index("Spine1").unwrap();
+        let chest_i = skel.bone_index("Chest").unwrap();
+        let q_chest_w = quat_normalize(quat_mul(
+            quat_normalize(quat_mul(pose.local_rot[pelv_i], pose.local_rot[sp_i])),
+            pose.local_rot[chest_i],
+        ));
+        let chest_fwd = quat_rotate_vec3(q_chest_w, [0.0, 0.0, 1.0]);
+        assert!(chest_fwd[2] > 0.99 && chest_fwd[0].abs() < 0.05, "upper-body overlay must keep Chest straight forward, got {:?}", chest_fwd);
     }
 }

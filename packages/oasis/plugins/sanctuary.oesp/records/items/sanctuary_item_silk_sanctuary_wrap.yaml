@@ -39,10 +39,10 @@ data:
     pin_threshold: 0.028
     structural_compliance: 0.000002
     shear_compliance: 0.00006
-    bend_compliance: 0.00045
-    damping: 0.84
+    bend_compliance: 0.00075
+    damping: 0.86
     world_velocity_scale: 0.20
-    thickness_m: 0.0022
+    thickness_m: 0.0032
     collider_groups:
     - pelvis
     - thighs

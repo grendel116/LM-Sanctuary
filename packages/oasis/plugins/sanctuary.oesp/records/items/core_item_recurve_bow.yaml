@@ -18,9 +18,9 @@ data:
       - 0.0
       equip_slot: left_hand
       grip_euler_deg:
-      - 42.0
-      - -0.0
+      - 90.0
       - 0.0
+      - 90.0
       id: grip_riser
       loose_sfx: core:sfx_bow_loose
       offset:

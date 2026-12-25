@@ -508,6 +508,10 @@ struct ShaderJiggleState {
     prev_pelvis_vel: [f32; 3],
     pelvis_off_local: [f32; 3],
     pelvis_vel_local: [f32; 3],
+    prev_head_world: [f32; 3],
+    prev_head_vel: [f32; 3],
+    head_off_local: [f32; 3],
+    head_vel_local: [f32; 3],
     initialized: bool,
 }
 
@@ -552,6 +556,7 @@ pub struct ActorPhysicsInstance {
     pub attachment_states: BTreeMap<String, AttachmentSubRigState>,
     shader_jiggle: ShaderJiggleState,
     pub shader_jiggle_debug: ([f32; 3], [f32; 3]),
+    pub head_shader_jiggle_debug: [f32; 3],
 }
 
 #[derive(Debug, Clone)]
@@ -1057,10 +1062,10 @@ impl XpbdClothSurface {
         };
 
         // Pelvis ellipsoid & thigh capsules scale outward padding by cloth thickness
-        let pelv_pad = if self.config.thickness_m > 1e-4 { 0.011 } else { 0.0025 };
-        let pelv_depth_pad = if self.config.thickness_m > 1e-4 { 0.013 } else { 0.003 };
-        let thigh_pad_a = if self.config.thickness_m > 1e-4 { 0.016 } else { 0.003 };
-        let thigh_pad_b = if self.config.thickness_m > 1e-4 { 0.012 } else { 0.003 };
+        let pelv_pad = if self.config.thickness_m > 1e-4 { 0.018 } else { 0.0025 };
+        let pelv_depth_pad = if self.config.thickness_m > 1e-4 { 0.024 } else { 0.003 };
+        let thigh_pad_a = if self.config.thickness_m > 1e-4 { 0.020 } else { 0.003 };
+        let thigh_pad_b = if self.config.thickness_m > 1e-4 { 0.016 } else { 0.003 };
 
         // Pelvis ellipsoid axes & world-oriented center
         let pelv_center = bone_world("Pelvis", [0.0, -0.005, (hip_front - hip_back) * 0.5])
@@ -2023,6 +2028,143 @@ fn body_pair_closest_contact(
     }
 }
 
+#[inline]
+fn ray_box_interval(origin: [f32; 3], dir: [f32; 3], center: [f32; 3], half: [f32; 3]) -> Option<(f32, f32)> {
+    let mut t_min = -f32::INFINITY;
+    let mut t_max = f32::INFINITY;
+    for axis in 0..3 {
+        let lo = center[axis] - half[axis];
+        let hi = center[axis] + half[axis];
+        if dir[axis].abs() < 1e-6 {
+            if origin[axis] < lo || origin[axis] > hi {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / dir[axis];
+            let mut t0 = (lo - origin[axis]) * inv;
+            let mut t1 = (hi - origin[axis]) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            t_min = t_min.max(t0);
+            t_max = t_max.min(t1);
+            if t_min > t_max {
+                return None;
+            }
+        }
+    }
+    Some((t_min, t_max))
+}
+
+#[inline]
+fn ray_cylinder_interval(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    center: [f32; 3],
+    radius: f32,
+    half_height: f32,
+) -> Option<(f32, f32)> {
+    let ox = origin[0] - center[0];
+    let oz = origin[2] - center[2];
+    let a = dir[0] * dir[0] + dir[2] * dir[2];
+    let (txz_lo, txz_hi) = if a <= 1e-8 {
+        if ox * ox + oz * oz > radius * radius {
+            return None;
+        }
+        (-f32::INFINITY, f32::INFINITY)
+    } else {
+        let b = 2.0 * (ox * dir[0] + oz * dir[2]);
+        let c = ox * ox + oz * oz - radius * radius;
+        let disc = b * b - 4.0 * a * c;
+        if disc < 0.0 {
+            return None;
+        }
+        let sd = disc.sqrt();
+        let inv_2a = 0.5 / a;
+        ((-b - sd) * inv_2a, (-b + sd) * inv_2a)
+    };
+    let y_lo = center[1] - half_height;
+    let y_hi = center[1] + half_height;
+    let (ty_lo, ty_hi) = if dir[1].abs() < 1e-6 {
+        if origin[1] < y_lo || origin[1] > y_hi {
+            return None;
+        }
+        (-f32::INFINITY, f32::INFINITY)
+    } else {
+        let inv = 1.0 / dir[1];
+        let t0 = (y_lo - origin[1]) * inv;
+        let t1 = (y_hi - origin[1]) * inv;
+        if t0 <= t1 { (t0, t1) } else { (t1, t0) }
+    };
+    let t_enter = txz_lo.max(ty_lo);
+    let t_exit = txz_hi.min(ty_hi);
+    if t_enter <= t_exit {
+        Some((t_enter, t_exit))
+    } else {
+        None
+    }
+}
+
+/// Raycast a segment `[origin, origin + dir * max_dist]` against static obstacles inflated by `pad`.
+/// When `origin` already lies in the padding margin (`t_enter < 0`) and exits into open space without
+/// hitting the unpadded solid, the margin is ignored so outward-facing cameras are not pinned to `0.0`.
+pub fn raycast_static_obstacles_padded(
+    obstacles: &[StaticObstacle],
+    origin: [f32; 3],
+    dir: [f32; 3],
+    max_dist: f32,
+    pad: f32,
+) -> Option<f32> {
+    let pad = pad.max(0.0);
+    let mut best: Option<f32> = None;
+    let mut consider = |t: f32| {
+        if t >= 0.0 && t <= max_dist && best.is_none_or(|b| t < b) {
+            best = Some(t);
+        }
+    };
+    for obs in obstacles {
+        let padded = match *obs {
+            StaticObstacle::Box { center, half } => ray_box_interval(
+                origin,
+                dir,
+                center,
+                [half[0] + pad, half[1] + pad, half[2] + pad],
+            ),
+            StaticObstacle::Cylinder {
+                center,
+                radius,
+                half_height,
+            } => ray_cylinder_interval(origin, dir, center, radius + pad, half_height + pad),
+        };
+        let Some((t_enter, t_exit)) = padded else {
+            continue;
+        };
+        if t_exit < 0.0 || t_enter > max_dist {
+            continue;
+        }
+        if t_enter >= 0.0 {
+            consider(t_enter);
+        } else if pad <= 1e-6 {
+            consider(0.0);
+        } else {
+            let raw = match *obs {
+                StaticObstacle::Box { center, half } => ray_box_interval(origin, dir, center, half),
+                StaticObstacle::Cylinder {
+                    center,
+                    radius,
+                    half_height,
+                } => ray_cylinder_interval(origin, dir, center, radius, half_height),
+            };
+            if let Some((raw_enter, raw_exit)) = raw {
+                if raw_exit >= 0.0 && raw_enter <= max_dist {
+                    consider((raw_enter - pad).max(0.0));
+                }
+            }
+        }
+    }
+    best
+}
+
 impl XpbdWorld {
     pub fn new(bounds_m: [f32; 3], water_pool: Option<WaterPoolSpec>, rig: &PhysicsRigDef) -> Self {
         let mut excluded = HashSet::new();
@@ -2412,6 +2554,7 @@ impl XpbdWorld {
             attachment_states: BTreeMap::new(),
             shader_jiggle: ShaderJiggleState::default(),
             shader_jiggle_debug: ([0.0; 3], [0.0; 3]),
+            head_shader_jiggle_debug: [0.0; 3],
         });
         actor_idx
     }
@@ -2570,84 +2713,9 @@ impl XpbdWorld {
         dir: [f32; 3],
         max_dist: f32,
     ) -> Option<f32> {
-        let mut best: Option<f32> = None;
-        let mut consider = |t: f32| {
-            if t >= 0.0 && t <= max_dist && best.is_none_or(|b| t < b) {
-                best = Some(t);
-            }
-        };
-        for obs in &self.static_obstacles {
-            match *obs {
-                StaticObstacle::Box { center, half } => {
-                    let mut t_min = 0.0f32;
-                    let mut t_max = max_dist;
-                    let mut hit = true;
-                    for axis in 0..3 {
-                        let lo = center[axis] - half[axis];
-                        let hi = center[axis] + half[axis];
-                        if dir[axis].abs() < 1e-6 {
-                            if origin[axis] < lo || origin[axis] > hi {
-                                hit = false;
-                                break;
-                            }
-                        } else {
-                            let inv = 1.0 / dir[axis];
-                            let mut t0 = (lo - origin[axis]) * inv;
-                            let mut t1 = (hi - origin[axis]) * inv;
-                            if t0 > t1 {
-                                std::mem::swap(&mut t0, &mut t1);
-                            }
-                            t_min = t_min.max(t0);
-                            t_max = t_max.min(t1);
-                            if t_min > t_max {
-                                hit = false;
-                                break;
-                            }
-                        }
-                    }
-                    if hit {
-                        consider(t_min);
-                    }
-                }
-                StaticObstacle::Cylinder {
-                    center,
-                    radius,
-                    half_height,
-                } => {
-                    let ox = origin[0] - center[0];
-                    let oz = origin[2] - center[2];
-                    let a = dir[0] * dir[0] + dir[2] * dir[2];
-                    let b = 2.0 * (ox * dir[0] + oz * dir[2]);
-                    let c = ox * ox + oz * oz - radius * radius;
-                    let y_lo = center[1] - half_height;
-                    let y_hi = center[1] + half_height;
-                    if a > 1e-8 {
-                        let disc = b * b - 4.0 * a * c;
-                        if disc >= 0.0 {
-                            let sd = disc.sqrt();
-                            for t in [(-b - sd) / (2.0 * a), (-b + sd) / (2.0 * a)] {
-                                let y = origin[1] + dir[1] * t;
-                                if y >= y_lo && y <= y_hi {
-                                    consider(t);
-                                }
-                            }
-                        }
-                    }
-                    if dir[1].abs() > 1e-6 {
-                        for cap_y in [y_lo, y_hi] {
-                            let t = (cap_y - origin[1]) / dir[1];
-                            let hx = origin[0] + dir[0] * t - center[0];
-                            let hz = origin[2] + dir[2] * t - center[2];
-                            if hx * hx + hz * hz <= radius * radius {
-                                consider(t);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        best
+        raycast_static_obstacles_padded(&self.static_obstacles, origin, dir, max_dist, 0.0)
     }
+
 
     pub fn add_actor_impact(&mut self, actor_idx: usize, impulse_local: [f32; 3]) {
         if let Some(actor) = self.actors.get_mut(actor_idx) {
@@ -4283,9 +4351,10 @@ impl XpbdWorld {
         actor.hair_initialized = true;
         }
 
-        // E. Bone-Free Cartoony Shader Spring Jiggle packed into joint_palettes[base + 126]
+        // E. Bone-Free Cartoony Shader Spring Jiggle packed into joint_palettes[base + 125..=126]
         let chest_bi = skel.bone_index("Chest");
         let pelv_bi = skel.bone_index("Pelvis");
+        let head_bi = skel.bone_index("Head");
         let chest_w = chest_bi
             .map(|i| {
                 let m = &world_mats[i];
@@ -4308,6 +4377,17 @@ impl XpbdWorld {
                 actor_to_world(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, p_actor)
             })
             .unwrap_or(col_pelv);
+        let head_w = head_bi
+            .map(|i| {
+                let m = &world_mats[i];
+                let p_actor = [
+                    m[4] * -0.04 + m[8] * -0.08 + m[12],
+                    m[5] * -0.04 + m[9] * -0.08 + m[13],
+                    m[6] * -0.04 + m[10] * -0.08 + m[14],
+                ];
+                actor_to_world(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, p_actor)
+            })
+            .unwrap_or_else(|| actor_to_world(actor.actor_pos, actor.actor_yaw_deg, actor.actor_scale, [0.0, 1.55, -0.08]));
 
         let inv_yaw_q = quat_conj(quat_from_axis_angle(
             [0.0, 1.0, 0.0],
@@ -4365,6 +4445,8 @@ impl XpbdWorld {
             || len3(sub3(chest_w, actor.shader_jiggle.prev_chest_world)) > 0.50;
         let jump_pelvis = !actor.shader_jiggle.initialized
             || len3(sub3(pelv_w, actor.shader_jiggle.prev_pelvis_world)) > 0.50;
+        let jump_head = !actor.shader_jiggle.initialized
+            || len3(sub3(head_w, actor.shader_jiggle.prev_head_world)) > 0.50;
         let jiggle = &mut actor.shader_jiggle;
         let (mut prev_cw, mut prev_cv, mut c_off, mut c_vel) = (
             jiggle.prev_chest_world,
@@ -4402,6 +4484,24 @@ impl XpbdWorld {
             0.022,
             jump_pelvis,
         );
+        let (mut prev_hw, mut prev_hv, mut h_off, mut h_vel) = (
+            jiggle.prev_head_world,
+            jiggle.prev_head_vel,
+            jiggle.head_off_local,
+            jiggle.head_vel_local,
+        );
+        step_spring_jiggle(
+            &mut prev_hw,
+            &mut prev_hv,
+            &mut h_off,
+            &mut h_vel,
+            head_w,
+            13.5,
+            0.30,
+            0.018,
+            0.015,
+            jump_head,
+        );
         jiggle.prev_chest_world = prev_cw;
         jiggle.prev_chest_vel = prev_cv;
         jiggle.chest_off_local = c_off;
@@ -4410,8 +4510,13 @@ impl XpbdWorld {
         jiggle.prev_pelvis_vel = prev_pv;
         jiggle.pelvis_off_local = p_off;
         jiggle.pelvis_vel_local = p_vel;
+        jiggle.prev_head_world = prev_hw;
+        jiggle.prev_head_vel = prev_hv;
+        jiggle.head_off_local = h_off;
+        jiggle.head_vel_local = h_vel;
         jiggle.initialized = true;
         actor.shader_jiggle_debug = (c_off, p_off);
+        actor.head_shader_jiggle_debug = h_off;
 
         let w_f = ctx
             .body_morphs
@@ -4425,17 +4530,31 @@ impl XpbdWorld {
         let chest_amp = (0.16 + 0.84 * w_f + 0.32 * w_l + 0.14 * w_m).clamp(0.0, 1.25) * cloth_mult;
         let pelv_amp = (0.22 + 0.52 * w_f + 0.42 * w_l).clamp(0.0, 1.20) * cloth_mult;
 
+        let neck_bi = skel.bone_index("Neck");
         let chest_center = chest_bi
             .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] + 0.01, skel.rest_world_pos[i][2] + 0.12])
             .unwrap_or([0.0, 1.24, 0.10]);
         let pelv_center = pelv_bi
             .map(|i| [skel.rest_world_pos[i][0], skel.rest_world_pos[i][1] - 0.03, skel.rest_world_pos[i][2] - 0.04])
             .unwrap_or([0.0, 0.94, -0.03]);
+        let neck_pin_hi = neck_bi
+            .map(|i| skel.rest_world_pos[i][1] - 0.10)
+            .unwrap_or(chest_center[1] + 0.16)
+            .min(chest_center[1] + 0.16);
+        if MAX_BONES > 125 {
+            let wind_l = quat_rotate_vec3(inv_yaw_q, wind_world);
+            palette[125] = [
+                h_off[0], h_off[1], h_off[2], 1.0,
+                wind_l[0], wind_l[1], wind_l[2], 0.004,
+                0.035, -0.15, 0.045, 0.0,
+                0.0, 0.0, 0.0, 1.0,
+            ];
+        }
         if MAX_BONES > 126 {
             palette[126] = [
                 c_off[0], c_off[1], c_off[2], chest_amp,
                 p_off[0], p_off[1], p_off[2], pelv_amp,
-                chest_center[0], chest_center[1], chest_center[2], 1.0,
+                chest_center[0], chest_center[1], chest_center[2], neck_pin_hi,
                 pelv_center[0], pelv_center[1], pelv_center[2], 1.0,
             ];
         }
@@ -4688,7 +4807,6 @@ impl XpbdWorld {
             }
             state.initialized = true;
         } else if eff_mode == "pelvis_pendulum" {
-            const LOCAL_CARRY: f32 = 0.55;
             let scale = actor_snap.actor_scale.max(0.05);
 
             if let Some(sc_bi) = sub_skel.bone_index("Scrotum") {
@@ -4696,13 +4814,18 @@ impl XpbdWorld {
                     let spec = presets.interpolate_region("scrotum", scores[1], ctx.wearing_cloth);
                     let target_w = transform_point(&mount_world, sub_skel.rest_world_pos[sc_bi]);
                     let snode = state.soft_nodes.entry(sc_bi).or_default();
+                    let v_mount = if !snode.initialized || snap_reset {
+                        [0.0; 3]
+                    } else {
+                        mul3(
+                            sub3(transform_point(&mount_delta, snode.pos_world), snode.pos_world),
+                            1.0 / dt_clamped,
+                        )
+                    };
                     if !snode.initialized || snap_reset {
                         snode.pos_world = target_w;
-                        snode.vel_world = [0.0; 3];
+                        snode.vel_world = v_mount;
                         snode.initialized = true;
-                    } else {
-                        let carried = transform_point(&mount_delta, snode.pos_world);
-                        snode.pos_world = lerp3(snode.pos_world, carried, LOCAL_CARRY);
                     }
                     let inv_m_q = quat_conj(quat_normalize(quat_from_mat4(&mount_world)));
                     let m_q = quat_normalize(quat_from_mat4(&mount_world));
@@ -4716,15 +4839,22 @@ impl XpbdWorld {
                         ];
                         let mut acc_w = quat_rotate_vec3(m_q, a_loc);
                         acc_w[1] -= 9.81 * spec.gravity_sag;
-                        snode.vel_world = mul3(add3(snode.vel_world, mul3(acc_w, h_sub)), (1.0f32 - spec.damping * h_sub).max(0.25f32));
+                        let mut v_rel = sub3(snode.vel_world, v_mount);
+                        v_rel = mul3(add3(v_rel, mul3(acc_w, h_sub)), (1.0f32 - spec.damping * h_sub).max(0.25f32));
+                        let vr_len = len3(v_rel);
+                        let max_vr = 1.8 * scale;
+                        if vr_len > max_vr {
+                            v_rel = mul3(v_rel, max_vr / vr_len);
+                        }
+                        snode.vel_world = add3(v_mount, v_rel);
                         snode.pos_world = add3(snode.pos_world, mul3(snode.vel_world, h_sub));
                         push_out_sphere(&mut snode.pos_world, col_th_l_top, 0.088 * scale);
                         push_out_sphere(&mut snode.pos_world, col_th_r_top, 0.088 * scale);
                     }
-                    let max_x = 0.013 * scale;
-                    let max_dn = 0.015 * scale;
-                    let max_up = 0.010 * scale;
-                    let max_z = 0.013 * scale;
+                    let max_x = 0.024 * scale;
+                    let max_dn = 0.028 * scale;
+                    let max_up = 0.022 * scale;
+                    let max_z = 0.024 * scale;
                     let d_loc = quat_rotate_vec3(inv_m_q, sub3(snode.pos_world, target_w));
                     let d_clamped = [
                         d_loc[0].clamp(-max_x, max_x),
@@ -4733,7 +4863,7 @@ impl XpbdWorld {
                     ];
                     if len3(sub3(d_loc, d_clamped)) > 1e-6 {
                         snode.pos_world = add3(target_w, quat_rotate_vec3(m_q, d_clamped));
-                        snode.vel_world = mul3(snode.vel_world, 0.5);
+                        snode.vel_world = add3(v_mount, mul3(sub3(snode.vel_world, v_mount), 0.5));
                     }
                     let p_sock = transform_point(&mount_world_inv, snode.pos_world);
                     let rest_dir = norm3(sub_skel.rest_local_pos[sc_bi]);
@@ -4744,7 +4874,7 @@ impl XpbdWorld {
                         quat_identity()
                     };
                     let theta = 2.0 * raw_q[3].clamp(-1.0, 1.0).abs().acos();
-                    let max_sc_rad = 15.0_f32.to_radians();
+                    let max_sc_rad = 34.0_f32.to_radians();
                     let q_sc = if theta > max_sc_rad && theta > 1e-5 {
                         quat_slerp(quat_identity(), raw_q, max_sc_rad / theta)
                     } else {
@@ -4786,23 +4916,23 @@ impl XpbdWorld {
                 if !state.initialized || snap_reset || achain.pos.len() != n_nodes {
                     achain.pos = target_w.clone();
                     achain.prev_pos = target_w.clone();
-                } else {
-                    for i in 1..n_nodes {
-                        let carried_p = transform_point(&mount_delta, achain.pos[i]);
-                        let carried_pp = transform_point(&mount_delta, achain.prev_pos[i]);
-                        achain.pos[i] = lerp3(achain.pos[i], carried_p, LOCAL_CARRY);
-                        achain.prev_pos[i] = lerp3(achain.prev_pos[i], carried_pp, LOCAL_CARRY);
-                    }
                 }
                 achain.pos[0] = target_w[0];
                 achain.prev_pos[0] = target_w[0];
-                let max_step_v = 0.018 * scale;
+                let max_step_v = 0.032 * scale;
                 for i in 1..n_nodes {
-                    let mut vel = mul3(sub3(achain.pos[i], achain.prev_pos[i]), presets.anatomy_chain.damping);
-                    let v_len = len3(vel);
+                    let step_m = if snap_reset {
+                        [0.0; 3]
+                    } else {
+                        sub3(transform_point(&mount_delta, achain.pos[i]), achain.pos[i])
+                    };
+                    let step_w = sub3(achain.pos[i], achain.prev_pos[i]);
+                    let mut rel_step = mul3(sub3(step_w, step_m), presets.anatomy_chain.damping);
+                    let v_len = len3(rel_step);
                     if v_len > max_step_v {
-                        vel = mul3(vel, max_step_v / v_len);
+                        rel_step = mul3(rel_step, max_step_v / v_len);
                     }
+                    let next_step = add3(step_m, rel_step);
                     achain.prev_pos[i] = achain.pos[i];
                     let buoy = if in_water && achain.pos[i][1] < 0.04 {
                         presets.anatomy_chain.buoyancy_acc
@@ -4811,7 +4941,7 @@ impl XpbdWorld {
                     };
                     let sp = mul3(sub3(target_w[i], achain.pos[i]), presets.anatomy_chain.spring_stiffness);
                     let acc = [sp[0], presets.anatomy_chain.gravity_y + buoy + sp[1], sp[2]];
-                    achain.pos[i] = add3(add3(achain.pos[i], vel), mul3(acc, dt2));
+                    achain.pos[i] = add3(add3(achain.pos[i], next_step), mul3(acc, dt2));
                 }
                 for _ in 0..4 {
                     achain.pos[0] = target_w[0];
@@ -4834,7 +4964,7 @@ impl XpbdWorld {
                     }
                 }
                 // Strict per-segment angular cone clamp around rest direction
-                let max_cone_rad = [16.0_f32.to_radians(), 20.0_f32.to_radians(), 24.0_f32.to_radians()];
+                let max_cone_rad = [36.0_f32.to_radians(), 42.0_f32.to_radians(), 48.0_f32.to_radians()];
                 for i in 0..a_indices.len() {
                     let p_c = transform_point(&mount_world_inv, achain.pos[i]);
                     let p_n = transform_point(&mount_world_inv, achain.pos[i + 1]);
@@ -4855,7 +4985,14 @@ impl XpbdWorld {
                         let clamped_dir = norm3(quat_rotate_vec3(q_lim, rest_dir));
                         let p_n_clamped = add3(p_c, mul3(clamped_dir, seg_lens[i]));
                         achain.pos[i + 1] = transform_point(&mount_world, p_n_clamped);
-                        achain.prev_pos[i + 1] = lerp3(achain.prev_pos[i + 1], achain.pos[i + 1], 0.35);
+                        let step_m_n = if snap_reset {
+                            [0.0; 3]
+                        } else {
+                            sub3(transform_point(&mount_delta, achain.pos[i + 1]), achain.pos[i + 1])
+                        };
+                        let cur_step = sub3(achain.pos[i + 1], achain.prev_pos[i + 1]);
+                        let damped_rel = mul3(sub3(cur_step, step_m_n), 0.65);
+                        achain.prev_pos[i + 1] = sub3(achain.pos[i + 1], add3(step_m_n, damped_rel));
                     }
                 }
                 for (k, &bi) in a_indices.iter().enumerate() {
@@ -5943,8 +6080,10 @@ mod cloth_tests {
         let rest_delta = max_pal_delta(&world.actors[ai].attachment_states["pelvis"].palette);
         assert!(rest_delta > 0.02 && rest_delta < 0.24, "rest pelvis_pendulum outside gentle range: {rest_delta}");
 
-        // Phase B: violent 4.5 m/s sprint + 180 deg rapid yaw turns stays lively and bounded (0.08 < delta < 0.46)
+        // Phase B: steady forward jog + 180 deg rapid yaw turns stays lively and bounded (not pinned to stop)
         let mut peak_sprint_delta = 0.0f32;
+        let mut min_tip_y = f32::INFINITY;
+        let mut max_tip_y = f32::NEG_INFINITY;
         for tick in 0..120 {
             let t = tick as f32 / 60.0;
             world.actors[ai].actor_pos[2] += 4.5 / 60.0;
@@ -5964,9 +6103,15 @@ mod cloth_tests {
             let p_att = &world.actors[ai].attachment_states["pelvis"];
             assert!(p_att.palette.iter().flatten().all(|v| v.is_finite()), "non-finite pelvis palette");
             peak_sprint_delta = peak_sprint_delta.max(max_pal_delta(&p_att.palette));
+            if (2..20).contains(&tick) {
+                let tip_loc = transform_point(&p_att.palette[4], pelvis_skel.rest_world_pos[4]);
+                min_tip_y = min_tip_y.min(tip_loc[1]);
+                max_tip_y = max_tip_y.max(tip_loc[1]);
+            }
         }
+        assert!(max_tip_y - min_tip_y > 0.004, "pelvis_pendulum frozen against stop during jog: dy={}", max_tip_y - min_tip_y);
         assert!(peak_sprint_delta > 0.08, "pelvis_pendulum too stiff: {peak_sprint_delta}");
-        assert!(peak_sprint_delta < 0.46, "pelvis_pendulum flung wildly: {peak_sprint_delta}");
+        assert!(peak_sprint_delta < 0.85, "pelvis_pendulum flung wildly: {peak_sprint_delta}");
     }
 
     #[test]
@@ -6653,6 +6798,155 @@ mod cloth_tests {
             max_imp_disp >= 0.035,
             "Walk/turn/tug local tip swing too small: {max_imp_disp:.4}m (< 0.035m)"
         );
+    }
+
+    #[test]
+    fn raycast_static_obstacles_padded_stops_before_box_and_ignores_exiting_margin() {
+        let obstacles = vec![
+            StaticObstacle::Box {
+                center: [0.0, 1.5, 4.0],
+                half: [0.9, 1.5, 0.2],
+            },
+            StaticObstacle::Cylinder {
+                center: [3.0, 1.5, 0.0],
+                radius: 0.4,
+                half_height: 1.5,
+            },
+        ];
+        // Exterior hit stops `pad` in front of the box face at z = 3.80 -> 3.62
+        let hit = raycast_static_obstacles_padded(&obstacles, [0.0, 1.5, 1.0], [0.0, 0.0, 1.0], 5.0, 0.18)
+            .expect("expected padded box hit");
+        assert!((hit - 2.62).abs() < 1e-4, "unexpected hit distance {hit}");
+
+        // Starting inside the padding margin (z = 3.70) and moving INTO the box must clamp at 0.0
+        let into = raycast_static_obstacles_padded(&obstacles, [0.0, 1.5, 3.70], [0.0, 0.0, 1.0], 2.0, 0.18)
+            .expect("expected hit heading into solid from margin");
+        assert!(into < 1e-4, "expected immediate clamp heading into box, got {into}");
+
+        // Starting inside the padding margin (z = 3.70) and moving AWAY into open space must NOT hit
+        let away = raycast_static_obstacles_padded(&obstacles, [0.0, 1.5, 3.70], [0.0, 0.0, -1.0], 2.6, 0.18);
+        assert!(away.is_none(), "expected no hit moving away from box into open space, got {away:?}");
+
+        // Cylinder exterior hit stops `pad` before cylinder perimeter (x = 2.60 - 0.15 = 2.45)
+        let cyl = raycast_static_obstacles_padded(&obstacles, [0.0, 1.5, 0.0], [1.0, 0.0, 0.0], 4.0, 0.15)
+            .expect("expected padded cylinder hit");
+        assert!((cyl - 2.45).abs() < 1e-4, "unexpected cylinder hit {cyl}");
+    }
+
+    #[test]
+    fn head_shader_jiggle_responds_to_acceleration_and_settles_bounded() {
+        let skel = CompiledSkeleton::from_def(&SkeletonDef {
+            schema_version: 1,
+            bones: vec![
+                BoneDef { name: "Root".into(), parent: None, rest_pos: [0.0, 0.0, 0.0] },
+                BoneDef { name: "Pelvis".into(), parent: Some("Root".into()), rest_pos: [0.0, 0.96, 0.0] },
+                BoneDef { name: "Chest".into(), parent: Some("Pelvis".into()), rest_pos: [0.0, 0.34, 0.0] },
+                BoneDef { name: "Neck".into(), parent: Some("Chest".into()), rest_pos: [0.0, 0.18, 0.0] },
+                BoneDef { name: "Head".into(), parent: Some("Neck".into()), rest_pos: [0.0, 0.10, 0.0] },
+            ],
+            retarget_aliases: BTreeMap::new(),
+            sockets: BTreeMap::new(),
+            rest_rotations: BTreeMap::new(),
+            inverse_bind_matrices: BTreeMap::new(),
+            morph_bone_deltas: BTreeMap::new(),
+        })
+        .unwrap();
+        let rig = PhysicsRigDef {
+            schema_version: 1,
+            substeps: 2,
+            thresholds: RigThresholds {
+                flinch_impulse_ns: 10.0,
+                stumble_impulse_ns: 20.0,
+                knockdown_impulse_ns: 40.0,
+                auto_recover_delay_s: 2.0,
+            },
+            impact_spring: ImpactSpringDef::default(),
+            bodies: Vec::new(),
+            joints: Vec::new(),
+            non_colliding_pairs: Vec::new(),
+        };
+        let mut world = XpbdWorld::new([16.0, 8.0, 16.0], None, &rig);
+        let ai = world.add_actor_rig("synth_hair_actor", [0.0, 0.0, 0.0], 0.0, 1.0, false, 70.0, &skel, &rig);
+        let presets = SoftbodyPresetsDef {
+            schema_version: 1,
+            clothed_multipliers: ClothedMultipliers {
+                amplitude_scale: 0.56,
+                stiffness_scale: 1.52,
+                damping_scale: 1.24,
+            },
+            regions: BTreeMap::new(),
+            morph_scores: BTreeMap::new(),
+            anatomy_chain: AnatomyChainSpec {
+                spring_stiffness: 28.0,
+                damping: 0.89,
+                gravity_y: -9.6,
+                buoyancy_acc: 11.5,
+            },
+            wings: WingChainSpec {
+                spring_stiffness: 44.0,
+                damping: 0.88,
+                gravity_y: -1.8,
+                flutter_hz: 2.2,
+                flutter_amp_m: 0.04,
+            },
+            cloth: ClothLatticeSpec {
+                spring_stiffness: 22.0,
+                damping: 0.88,
+                wet_damping: 0.78,
+                gravity_y: -9.4,
+                wet_gravity_y: -13.2,
+                wind_gain: 1.35,
+                weft_compliance: [0.25, 0.45, 0.70],
+                substeps: 2,
+            },
+            hair: HairChainSpec::default(),
+        };
+        let empty_morphs = BTreeMap::new();
+        let mut pose = SkeletonPose::from_rest(&skel);
+        let head_bi = skel.bone_index("Head").unwrap();
+        let mut max_head_jiggle = 0.0f32;
+        for step in 0..45 {
+            let t = step as f32 / 60.0;
+            world.actors[ai].actor_pos[2] = t * t * 3.0;
+            pose.local_rot[head_bi] = quat_from_axis_angle([0.0, 1.0, 0.0], (t * 8.0).sin() * 0.40);
+            let (mut wm, _, mut pal) = skel.pose_to_world_and_palette(&pose);
+            let ctx = ActorSoftbodyCtx {
+                sex: Some("male"),
+                body_morphs: &empty_morphs,
+                measured_regions: None,
+                temperature_k: 309.65,
+                wetness_ratio: 0.0,
+                wearing_cloth: false,
+                seat_y: None,
+                time_s: t,
+            };
+            world.step_actor_softbody_and_cloth(ai, &skel, &presets, &ctx, [0.4, 0.0, -0.5], 1.0 / 60.0, &mut wm, &mut pal);
+            let off = world.actors[ai].head_shader_jiggle_debug;
+            assert!(off.iter().all(|v| v.is_finite()), "non-finite head jiggle: {off:?}");
+            let mag = len3(off);
+            assert!(mag <= 0.025, "head jiggle exceeded cap: {mag}");
+            assert!((pal[125][0] - off[0]).abs() < 1e-6 && (pal[125][3] - 1.0).abs() < 1e-6);
+            max_head_jiggle = max_head_jiggle.max(mag);
+        }
+        assert!(max_head_jiggle > 0.002, "head jiggle failed to respond: {max_head_jiggle}");
+
+        pose.local_rot[head_bi] = quat_identity();
+        for step in 0..120 {
+            let (mut wm, _, mut pal) = skel.pose_to_world_and_palette(&pose);
+            let ctx = ActorSoftbodyCtx {
+                sex: Some("male"),
+                body_morphs: &empty_morphs,
+                measured_regions: None,
+                temperature_k: 309.65,
+                wetness_ratio: 0.0,
+                wearing_cloth: false,
+                seat_y: None,
+                time_s: 1.0 + step as f32 / 60.0,
+            };
+            world.step_actor_softbody_and_cloth(ai, &skel, &presets, &ctx, [0.0, 0.0, 0.0], 1.0 / 60.0, &mut wm, &mut pal);
+        }
+        let settled = len3(world.actors[ai].head_shader_jiggle_debug);
+        assert!(settled < 0.002, "head jiggle failed to settle: {settled}");
     }
 }
 

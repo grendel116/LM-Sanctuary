@@ -8090,6 +8090,155 @@ dialog.classic-modal-dialog.oasis-ck-modal .modal-card.oasis-modal-card {
   gap: 10px;
 }
 
+.oasis-create-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oasis-create-meta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.oasis-create-meta-grid {
+  display: grid;
+  grid-template-columns: minmax(150px, 210px) 1fr;
+  gap: 10px;
+  align-items: end;
+}
+
+@media (max-width: 560px) {
+  .oasis-create-meta-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.oasis-modal-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-inline-size: 0;
+  font-size: 11px;
+  color: var(--text-muted, rgba(236, 236, 241, 0.72));
+}
+
+.oasis-modal-field > span {
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.oasis-modal-field .oasis-shader-input {
+  inline-size: 100%;
+  min-inline-size: 0;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  border-radius: 7px;
+  background: rgba(12, 12, 18, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.oasis-modal-field .oasis-shader-input:focus-visible {
+  outline: 2px solid rgba(168, 85, 247, 0.7);
+  outline-offset: 1px;
+  border-color: rgba(168, 85, 247, 0.75);
+}
+
+.oasis-create-actor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(168, 85, 247, 0.24);
+  background: rgba(168, 85, 247, 0.07);
+}
+
+.oasis-seg-group {
+  display: inline-flex;
+  border-radius: 7px;
+  padding: 2px;
+  background: rgba(12, 12, 18, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  gap: 2px;
+}
+
+.oasis-seg-btn {
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: rgba(236, 236, 241, 0.72);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.oasis-seg-btn:hover {
+  color: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.oasis-seg-btn.is-active {
+  background: rgba(168, 85, 247, 0.34);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.55);
+}
+
+.oasis-seg-btn:focus-visible {
+  outline: 2px solid rgba(168, 85, 247, 0.75);
+  outline-offset: 1px;
+}
+
+.oasis-create-inline-field {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.oasis-create-inline-field .oasis-shader-input {
+  inline-size: auto;
+  min-inline-size: 100px;
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.oasis-create-json-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oasis-create-json-status,
+.oasis-create-json-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.oasis-create-modal .oasis-code-editor {
+  inline-size: 100%;
+  min-block-size: 270px;
+  max-block-size: 46vh;
+  box-sizing: border-box;
+}
+
+.oasis-modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-block-start: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
 .oasis-form-script-links {
   display: flex;
   flex-wrap: wrap;

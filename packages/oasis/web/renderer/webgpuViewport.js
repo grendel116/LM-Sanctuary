@@ -1632,7 +1632,7 @@ export function resolveActorVisualScale(actorRec, morphs, overrideScale = null, 
   );
   if (h > 0.4 && usesHumanoidBody) {
     const fem = Math.max(0, Math.min(1, Number(morphs?.female || 0)));
-    const baseH = 1.837 - 0.032 * fem;
+    const baseH = 1.803 - 0.101 * fem;
     const s = baseSc * Math.max(0.5, Math.min(1.5, h / baseH));
     return [s, s, s];
   }
@@ -1816,6 +1816,7 @@ export function resolveDrawInstanceVisuals(draw, resolvedParsed, skeletonDef, ti
   let modelMatrix = draw.customModelMat || mat4ModelEuler(draw.pos, draw.rotDeg, draw.scale);
   let paletteOffset = draw.paletteOffset !== undefined ? draw.paletteOffset : -1.0;
   let useBodyJiggle = Boolean(draw.enableBodyJiggle && paletteOffset >= 0.0);
+  let useHairShaderJiggle = false;
   let attachmentPalette = null;
 
   if (resolvedParsed?.attachSocket && !draw._isDynamicCloth) {
@@ -1831,6 +1832,8 @@ export function resolveDrawInstanceVisuals(draw, resolvedParsed, skeletonDef, ti
     const nj = resolvedParsed.skinJoints?.length || 0;
     if (nj > 0) {
       attachmentPalette = computeAttachmentSubRigPalette(resolvedParsed, timeS, paletteOut);
+    } else if (resolvedParsed.physicsMode === 'shader_jiggle' && paletteOffset >= 0.0) {
+      useHairShaderJiggle = true;
     }
   } else if (draw._isDynamicCloth) {
     useBodyJiggle = false;
@@ -1889,6 +1892,7 @@ export function resolveDrawInstanceVisuals(draw, resolvedParsed, skeletonDef, ti
     modelMatrix,
     paletteOffset,
     useBodyJiggle,
+    useHairShaderJiggle,
     attachmentPalette,
     albedo,
     metallic,
@@ -2068,6 +2072,47 @@ function pushNeutralMannequinDraws(draws, { morphs = null, paletteOffset = -1.0,
   }
 }
 
+export function computeCellCeilingCutaway({
+  previewMode = 'cell',
+  eye = null,
+  camPitch = 0,
+  camDist = 0,
+  cellData = null,
+  activePlane = 0,
+  hideAbovePlane = false,
+} = {}) {
+  const defaultXz = [-1e6, 1e6, -1e6, 1e6];
+  if (previewMode !== 'cell' || !eye) {
+    return { hideCeiling: false, ceilingClipY: null, cutawayXz: defaultXz };
+  }
+  if (hideAbovePlane) {
+    return {
+      hideCeiling: true,
+      ceilingClipY: ((Number(activePlane) || 0) + 1) * 3.0,
+      cutawayXz: defaultXz,
+    };
+  }
+  const bounds = cellData?.bounds_m || [14.0, 6.0, 14.0];
+  const halfX = (Number(bounds[0]) || 14.0) * 0.5;
+  const boundsY = Number(bounds[1]) || 6.0;
+  const halfZ = (Number(bounds[2]) || 14.0) * 0.5;
+  const eaveY = Math.min(boundsY * 0.73, 4.38);
+  const outsideHoriz = Math.abs(eye[0]) > halfX - 0.1 || Math.abs(eye[2]) > halfZ - 0.1;
+  const hideCeiling =
+    eye[1] >= eaveY ||
+    (camPitch >= 0.55 && camDist >= 6.5) ||
+    (outsideHoriz && eye[1] >= 2.0);
+  const cutawayXz = [...defaultXz];
+  if (cellData?.interior !== false) {
+    const wallInset = 0.62;
+    if (eye[0] < -halfX + 0.35) cutawayXz[0] = -halfX + wallInset;
+    if (eye[0] > halfX - 0.35) cutawayXz[1] = halfX - wallInset;
+    if (eye[2] < -halfZ + 0.35) cutawayXz[2] = -halfZ + wallInset;
+    if (eye[2] > halfZ - 0.35) cutawayXz[3] = halfZ - wallInset;
+  }
+  return { hideCeiling, ceilingClipY: hideCeiling ? eaveY : null, cutawayXz };
+}
+
 export function collectPreviewDraws(state, animTimeOverride = null) {
   const {
     catalog,
@@ -2078,6 +2123,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     liveRefTransform,
     pendingCellRefEdits,
     hideAbovePlane = false,
+    hideCeiling = false,
     activePlane = 0,
   } = state;
   const defaultGrade = {
@@ -2241,7 +2287,7 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
       const baseMorphs = resolveActorEffectiveMorphs(rec, matchingRef);
       const morphs = ap?.morphs ? { ...(baseMorphs || {}), ...ap.morphs } : baseMorphs;
       const fem = Math.max(0, Math.min(1, Number(morphs?.female || 0)));
-      const baseH = 1.837 - 0.032 * fem;
+      const baseH = 1.803 - 0.101 * fem;
       const overrideSc =
         ap?.actorScale != null
           ? Number(ap.actorScale)
@@ -2601,11 +2647,16 @@ export function collectPreviewDraws(state, animTimeOverride = null) {
     });
   }
 
-  const effectiveRefs = hideAbovePlane
+  const effectiveRefsFiltered = hideAbovePlane
     ? effectiveRefsRaw.filter(
         (ref) => (Number(ref.position?.[1]) || 0) <= (Number(activePlane) || 0) * 3.0
       )
     : effectiveRefsRaw;
+  const effectiveRefs = hideCeiling
+    ? effectiveRefsFiltered.filter(
+        (ref) => !(ref.is_roof || byId.get(ref.base)?.data?.building_role === 'roof')
+      )
+    : effectiveRefsFiltered;
   const selectedRef = effectiveRefs.find((r) => r.ref_id === selectedRefId && !r.disabled) || null;
   const cellPaletteChunks = [];
   const nowMs = state.nowMs ?? (typeof performance !== 'undefined' ? performance.now() : 0);
@@ -3391,7 +3442,7 @@ export function mountWebGpuViewport(
     if (dragMode === 'orbit' || dragMode === 'orbit-or-pick') {
       if (dragMode === 'orbit-or-pick' && travelPx < 4) return;
       camYaw -= dx * 0.007;
-      camPitch = Math.max(0.08, Math.min(1.48, camPitch + dy * 0.006));
+      camPitch = Math.max(-0.35, Math.min(1.48, camPitch + dy * 0.006));
       return;
     }
 
@@ -3468,11 +3519,35 @@ export function mountWebGpuViewport(
       if (st.previewMode === 'cell') {
         const info = makeRayFromPointer(e.clientX, e.clientY);
         if (info) {
-          const { draws, effectiveRefs, recordsById } = collectPreviewDraws(st);
+          const activeCellRec = (st.catalog?.records || []).find(
+            (r) => r.record_type === 'Cell' && r.editor_id === st.activeCellId
+          );
+          const cutaway = computeCellCeilingCutaway({
+            previewMode: st.previewMode,
+            eye: info.eye,
+            camPitch,
+            camDist,
+            cellData: activeCellRec?.data,
+            activePlane: st.activePlane,
+            hideAbovePlane: st.hideAbovePlane,
+          });
+          const { draws, effectiveRefs, recordsById } = collectPreviewDraws({
+            ...st,
+            hideCeiling: cutaway.hideCeiling,
+          });
           for (const d of draws) {
             d._meshKey = drawMeshKey(d);
           }
-          const hit = pickRenderedDraw(info.ray.origin, info.ray.dir, draws, gpuMeshes, effectiveRefs, recordsById);
+          const hit = pickRenderedDraw(
+            info.ray.origin,
+            info.ray.dir,
+            draws,
+            gpuMeshes,
+            effectiveRefs,
+            recordsById,
+            cutaway.ceilingClipY ?? Infinity,
+            cutaway.cutawayXz
+          );
           onSelectRef?.(hit ? hit.refId : null, hit ? hit.editorId : null, {
             shiftKey: Boolean(e.shiftKey || downShiftKey),
           });
@@ -3587,7 +3662,7 @@ export function mountWebGpuViewport(
       uploadMesh('__box__', createBoxFallback());
 
       const MAX_INSTANCES = 1024;
-      const uniformBuf = device.createBuffer({ size: 192, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      const uniformBuf = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const instBuf = device.createBuffer({ size: MAX_INSTANCES * 160, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const lightBuf = device.createBuffer({ size: 256 * 128, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const MAX_PALETTE_MATS = 32 * 128;
@@ -3600,8 +3675,10 @@ export function mountWebGpuViewport(
         const bones = skel?.bones || [];
         let chestIdx = meta.animEval?.nameToIdx?.get('Chest');
         let pelvIdx = meta.animEval?.nameToIdx?.get('Pelvis');
+        let headIdx = meta.animEval?.nameToIdx?.get('Head');
         let chestP = [0, 1.24, 0.10];
         let pelvP = [0, 0.94, -0.03];
+        let headP = [0, 1.55, -0.08];
         if (meta.animEval?.worldMats && chestIdx !== undefined && meta.animEval.worldMats[chestIdx]) {
           const cm = meta.animEval.worldMats[chestIdx];
           chestP = [
@@ -3618,12 +3695,21 @@ export function mountWebGpuViewport(
             pm[2] * 0.0 + pm[6] * -0.03 + pm[10] * -0.04 + pm[14],
           ];
         }
+        if (meta.animEval?.worldMats && headIdx !== undefined && meta.animEval.worldMats[headIdx]) {
+          const hm = meta.animEval.worldMats[headIdx];
+          headP = [
+            hm[0] * 0.0 + hm[4] * -0.04 + hm[8] * -0.08 + hm[12],
+            hm[1] * 0.0 + hm[5] * -0.04 + hm[9] * -0.08 + hm[13],
+            hm[2] * 0.0 + hm[6] * -0.04 + hm[10] * -0.08 + hm[14],
+          ];
+        }
         let stJ = previewJiggleMap.get(meta.key);
         const dt = Math.min(0.04, Math.max(0.001, dtSec || 1 / 60));
         if (!stJ) {
           stJ = {
             pc: chestP, vc: [0, 0, 0], oc: [0, 0, 0], vlc: [0, 0, 0],
             pp: pelvP, vp: [0, 0, 0], op: [0, 0, 0], vlp: [0, 0, 0],
+            ph: headP, vh: [0, 0, 0], oh: [0, 0, 0], vlh: [0, 0, 0],
           };
           previewJiggleMap.set(meta.key, stJ);
         } else {
@@ -3652,17 +3738,57 @@ export function mountWebGpuViewport(
           };
           stepSpring(stJ.pc, stJ.vc, stJ.oc, stJ.vlc, chestP, 11.5, 0.28, 0.021, 0.024);
           stepSpring(stJ.pp, stJ.vp, stJ.op, stJ.vlp, pelvP, 10.5, 0.34, 0.019, 0.022);
+          if (!stJ.ph) { stJ.ph = headP; stJ.vh = [0, 0, 0]; stJ.oh = [0, 0, 0]; stJ.vlh = [0, 0, 0]; }
+          stepSpring(stJ.ph, stJ.vh, stJ.oh, stJ.vlh, headP, 13.5, 0.30, 0.018, 0.015);
+        }
+        let chestRest = [0.0, 1.20, 0.10];
+        let pelvRest = [0.0, 0.90, -0.03];
+        let neckPinHi = chestRest[1] + 0.16;
+        if (bones.length > 0) {
+          const idxMap = new Map(bones.map((b, i) => [b.name, i]));
+          const wRest = new Array(bones.length);
+          const getW = (i) => {
+            if (wRest[i]) return wRest[i];
+            const b = bones[i];
+            const rp = b.rest_pos || [0, 0, 0];
+            const pi = b.parent ? idxMap.get(b.parent) : undefined;
+            const pw = pi !== undefined ? getW(pi) : [0, 0, 0];
+            wRest[i] = [pw[0] + rp[0], pw[1] + rp[1], pw[2] + rp[2]];
+            return wRest[i];
+          };
+          const ci = idxMap.get('Chest');
+          const pi = idxMap.get('Pelvis');
+          const ni = idxMap.get('Neck');
+          if (ci !== undefined) {
+            const c = getW(ci);
+            chestRest = [c[0], c[1] + 0.01, c[2] + 0.12];
+            neckPinHi = chestRest[1] + 0.16;
+          }
+          if (pi !== undefined) {
+            const p = getW(pi);
+            pelvRest = [p[0], p[1] - 0.03, p[2] - 0.04];
+          }
+          if (ni !== undefined) {
+            const n = getW(ni);
+            neckPinHi = Math.min(n[1] - 0.10, chestRest[1] + 0.16);
+          }
         }
         const wf = Math.max(0, Math.min(1, Number(meta.morphs?.female || 0)));
         const wl = Math.max(0, Math.min(1, Number(meta.morphs?.large || 0)));
         const wm = Math.max(0, Math.min(1, Number(meta.morphs?.muscular || 0)));
         const cAmp = Math.min(1.25, 0.16 + 0.84 * wf + 0.32 * wl + 0.14 * wm);
         const pAmp = Math.min(1.20, 0.22 + 0.52 * wf + 0.42 * wl);
+        const oh = stJ.oh || [0, 0, 0];
+        const ohBase = (baseOffset + 125) * 16;
+        paletteStaging[ohBase + 0] = oh[0]; paletteStaging[ohBase + 1] = oh[1]; paletteStaging[ohBase + 2] = oh[2]; paletteStaging[ohBase + 3] = 1.0;
+        paletteStaging[ohBase + 4] = 0.0; paletteStaging[ohBase + 5] = 0.0; paletteStaging[ohBase + 6] = 0.0; paletteStaging[ohBase + 7] = 0.004;
+        paletteStaging[ohBase + 8] = 0.035; paletteStaging[ohBase + 9] = -0.15; paletteStaging[ohBase + 10] = 0.045; paletteStaging[ohBase + 11] = 0.0;
+        paletteStaging[ohBase + 12] = 0.0; paletteStaging[ohBase + 13] = 0.0; paletteStaging[ohBase + 14] = 0.0; paletteStaging[ohBase + 15] = 1.0;
         const o = (baseOffset + 126) * 16;
         paletteStaging[o + 0] = stJ.oc[0]; paletteStaging[o + 1] = stJ.oc[1]; paletteStaging[o + 2] = stJ.oc[2]; paletteStaging[o + 3] = cAmp;
         paletteStaging[o + 4] = stJ.op[0]; paletteStaging[o + 5] = stJ.op[1]; paletteStaging[o + 6] = stJ.op[2]; paletteStaging[o + 7] = pAmp;
-        paletteStaging[o + 8] = 0.0; paletteStaging[o + 9] = 1.24; paletteStaging[o + 10] = 0.10; paletteStaging[o + 11] = 1.0;
-        paletteStaging[o + 12] = 0.0; paletteStaging[o + 13] = 0.94; paletteStaging[o + 14] = -0.03; paletteStaging[o + 15] = 1.0;
+        paletteStaging[o + 8] = chestRest[0]; paletteStaging[o + 9] = chestRest[1]; paletteStaging[o + 10] = chestRest[2]; paletteStaging[o + 11] = neckPinHi;
+        paletteStaging[o + 12] = pelvRest[0]; paletteStaging[o + 13] = pelvRest[1]; paletteStaging[o + 14] = pelvRest[2]; paletteStaging[o + 15] = 1.0;
       };
       const capsuleBuf = device.createBuffer({ size: 64 * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       const postUniformBuf = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -3933,7 +4059,7 @@ export function mountWebGpuViewport(
       let postBg = null;
       let depthW = 0;
       let depthH = 0;
-      const uBuf = new Float32Array(48);
+      const uBuf = new Float32Array(52);
       const postUBuf = new Float32Array(8);
       const instStaging = new Float32Array(MAX_INSTANCES * 40);
       const lightStaging = new Float32Array(256 * 32);
@@ -4075,10 +4201,30 @@ export function mountWebGpuViewport(
           }
         }
         const activeDragId = placementDragEditorId || st.dragObjectEditorId;
+        const preCellRec =
+          st.previewMode !== 'object'
+            ? (st.catalog?.records || []).find((r) => r.record_type === 'Cell' && r.editor_id === st.activeCellId)
+            : null;
+        const preEye = computeOrbitEye(
+          st.previewMode === 'object' ? objCamTarget : camTarget,
+          camYaw,
+          camPitch,
+          st.previewMode === 'object' ? objCamDist : camDist
+        );
+        const preCutaway = computeCellCeilingCutaway({
+          previewMode: st.previewMode,
+          eye: preEye,
+          camPitch,
+          camDist,
+          cellData: preCellRec?.data,
+          activePlane: st.activePlane,
+          hideAbovePlane: st.hideAbovePlane,
+        });
         const previewState =
           activeDragId && placementPointerPos && st.previewMode === 'cell'
             ? {
                 ...st,
+                hideCeiling: preCutaway.hideCeiling,
                 nowMs,
                 paletteScratch,
                 cellPalettePool,
@@ -4089,7 +4235,7 @@ export function mountWebGpuViewport(
                   rotDeg: [0, placementYawDeg, 0],
                 },
               }
-            : { ...st, nowMs, paletteScratch, cellPalettePool, onNeedAnimTracks };
+            : { ...st, hideCeiling: preCutaway.hideCeiling, nowMs, paletteScratch, cellPalettePool, onNeedAnimTracks };
         const { draws, lights, selectedRef, dialTop, dialBottom, grade, animPaletteFloats } = collectPreviewDraws(
           previewState,
           evalAnimT
@@ -4271,6 +4417,8 @@ export function mountWebGpuViewport(
           if (vis.attachmentPalette && palSlice) {
             palOff = paletteCursor;
             paletteCursor += nj;
+          } else if (vis.useHairShaderJiggle) {
+            palOff = -(vis.paletteOffset + 2.0);
           } else if (resolvedParsed?.attachSocket) {
             palOff = -1.0;
           }
@@ -4281,7 +4429,7 @@ export function mountWebGpuViewport(
           const hasMaps = Boolean(sp && (sp.albedo || sp.normal || sp.sss || sp.emissive));
           d.skinPaths = sp;
           const rFloorBase = vis.matClass === 1.0 ? 0.24 : 0.04;
-          const rFloorSigned = useBodyJiggle ? -rFloorBase : rFloorBase;
+          const rFloorSigned = (useBodyJiggle || vis.useHairShaderJiggle) ? -rFloorBase : rFloorBase;
           pushInstanceFloats(
             m,
             vis.albedo[0], vis.albedo[1], vis.albedo[2], vis.metallic,
@@ -4351,12 +4499,21 @@ export function mountWebGpuViewport(
         const rimStr = Number(toonRec?.data?.settings?.rim_strength ?? 0.42);
         const waterCausticStr = Number(toonRec?.data?.settings?.water_caustic_strength ?? 0.85);
 
+        const cutaway = computeCellCeilingCutaway({
+          previewMode: st.previewMode,
+          eye,
+          camPitch,
+          camDist,
+          cellData: activeCellRec?.data,
+          activePlane: st.activePlane,
+          hideAbovePlane: st.hideAbovePlane,
+        });
         uBuf.set(vp, 0);
         uBuf.set([eye[0], eye[1], eye[2], timeS], 16);
         uBuf.set([dialTop[0], dialTop[1], dialTop[2], grade.exposure], 20);
         uBuf.set([dialBottom[0], dialBottom[1], dialBottom[2], Math.min(lights.length, 256)], 24);
         uBuf.set([grade.accentRgb[0], grade.accentRgb[1], grade.accentRgb[2], st.abBypass ? 1.0 : 0.0], 28);
-        uBuf.set([0.65, 1.0, 1.0, 0.0], 32);
+        uBuf.set([0.65, 1.0, cutaway.ceilingClipY != null ? cutaway.ceilingClipY : 0.0, 0.0], 32);
         uBuf.set([
           dialTop[0] * 0.52 + dialBottom[0] * 0.14,
           dialTop[1] * 0.55 + dialBottom[1] * 0.14,
@@ -4365,6 +4522,7 @@ export function mountWebGpuViewport(
         ], 36);
         uBuf.set([toonRec ? 1.0 : 0.0, poolSurfY, rimStr, waterCausticStr], 40);
         uBuf.set(poolBoundsXz, 44);
+        uBuf.set(cutaway.cutawayXz || [-1e6, 1e6, -1e6, 1e6], 48);
         device.queue.writeBuffer(uniformBuf, 0, uBuf);
 
         postUBuf[0] = grade.exposure;
@@ -4518,8 +4676,15 @@ export function mountWebGpuViewport(
         const selLabel = selectedRef
           ? `${selectedRef.ref_id} [${(selectedRef.position || [0, 0, 0]).map((n) => Number(n).toFixed(2)).join(', ')}]`
           : 'None';
+        const hasWallCutaway =
+          cutaway.cutawayXz &&
+          (cutaway.cutawayXz[0] > -1e5 ||
+            cutaway.cutawayXz[1] < 1e5 ||
+            cutaway.cutawayXz[2] > -1e5 ||
+            cutaway.cutawayXz[3] < 1e5);
+        const cutawayHud = cutaway.hideCeiling || hasWallCutaway ? ' | Cutaway' : '';
         hud.hidden = st.showViewportHud === false;
-        hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Plane: ${Number(st.activePlane) || 0}${st.hideAbovePlane ? ' (hide above)' : ''} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
+        hud.textContent = `${st.previewMode === 'object' ? st.selectedObjectId : st.activeCellId} | Gizmo: ${modeLabel} | Snap: ${st.snapGrid ? `${st.gridStep}m` : 'Off'} | Plane: ${Number(st.activePlane) || 0}${st.hideAbovePlane ? ' (hide above)' : ''}${cutawayHud} | Lights: ${lights.length}${st.showLightRadii === false ? ' (Hidden)' : ''} | Sel: ${selLabel} | [E] Move [W] Rot [2] Scale [Q] Snap [L] Lights [F] Floor`;
         } catch (err) {
           if (!destroyed) {
             hud.textContent = `WebGPU Error: ${err?.message || String(err)}`;

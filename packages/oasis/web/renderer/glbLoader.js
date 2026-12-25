@@ -391,7 +391,26 @@ export function parseGlb(arrayBuffer) {
     positions.set(pt.pPos, vOff * 3);
     normals.set(pt.pNorm, vOff * 3);
     if (pt.pTan) tangents.set(pt.pTan, vOff * 4);
-    else { for (let i = 0; i < pt.vc; i++) { tangents[(vOff + i) * 4] = 1; tangents[(vOff + i) * 4 + 3] = 1; } }
+    else {
+      for (let i = 0; i < pt.vc; i += 1) {
+        const no = i * 3;
+        const to = (vOff + i) * 4;
+        const nx = pt.pNorm[no];
+        const ny = pt.pNorm[no + 1];
+        const nz = pt.pNorm[no + 2];
+        const fbx = Math.abs(nx) > 0.9 ? 0.0 : 1.0;
+        const fbz = Math.abs(nx) > 0.9 ? 1.0 : 0.0;
+        const d = nx * fbx + nz * fbz;
+        let tx = fbx - nx * d;
+        let ty = -ny * d;
+        let tz = fbz - nz * d;
+        const tl = Math.hypot(tx, ty, tz) || 1.0;
+        tangents[to] = tx / tl;
+        tangents[to + 1] = ty / tl;
+        tangents[to + 2] = tz / tl;
+        tangents[to + 3] = 1.0;
+      }
+    }
     if (pt.pUv) uvs.set(pt.pUv, vOff * 2);
     if (pt.pJnt) joints.set(pt.pJnt, vOff * 4);
     if (pt.pWgt) weights.set(pt.pWgt, vOff * 4);

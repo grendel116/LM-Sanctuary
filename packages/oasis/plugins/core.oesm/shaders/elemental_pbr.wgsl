@@ -129,11 +129,49 @@ fn eval_body_shader_jiggle(rest_pos: vec3<f32>, base: u32) -> vec3<f32> {
   let pelv_w = smoothstep(0.32, 0.07, pelv_r) * (1.0 - smoothstep(0.20, 0.34, abs(dp.y)));
 
   // Pin neck seam and distal limbs cleanly to zero
+  let neck_pin_hi = select(chest_c.y + 0.16, jm[2].w, jm[2].w > 0.5 && jm[2].w != 1.0);
   let limb_pin = 1.0 - smoothstep(0.24, 0.34, abs(rest_pos.x));
-  let neck_pin = smoothstep(1.52, 1.44, rest_pos.y);
+  let neck_pin = smoothstep(neck_pin_hi, neck_pin_hi - 0.08, rest_pos.y);
   let pin = limb_pin * neck_pin;
 
   return (chest_off * (chest_w * chest_amp) + pelv_off * (pelv_w * pelv_amp)) * pin;
+}
+
+fn eval_hair_shader_jiggle(rest_pos: vec3<f32>, base: u32, time_s: f32) -> vec3<f32> {
+  let jm = joint_palettes[base + 125u];
+  let h_off = jm[0].xyz * jm[0].w;
+  let wind_l = jm[1].xyz;
+  let flutter_amp = jm[1].w;
+  let pin_hi = select(0.035, jm[2].x, abs(jm[2].x) > 0.0001);
+  let tip_lo = select(-0.15, jm[2].y, abs(jm[2].y) > 0.0001);
+  let t_y = smoothstep(pin_hi, tip_lo, rest_pos.y);
+  let hang_w = t_y * t_y;
+  let sc = rest_pos - vec3<f32>(0.0, 0.005, 0.005);
+  let er = length(vec3<f32>(sc.x / 0.092, sc.y / 0.102, sc.z / 0.108));
+  let shell_t = smoothstep(1.08, 1.48, er);
+  let shell_w = shell_t * shell_t * 0.72;
+  let bang_t = smoothstep(0.07, 0.115, rest_pos.z) * smoothstep(0.06, -0.05, rest_pos.y);
+  let bang_w = bang_t * bang_t * 0.85;
+  let tip_w = clamp(max(hang_w, max(shell_w, bang_w)), 0.0, 1.0);
+  var disp = h_off * tip_w;
+  if (time_s > 0.0 && flutter_amp > 0.0) {
+    let phase = rest_pos.x * 22.0 + rest_pos.z * 19.0 + rest_pos.y * 11.0;
+    let breeze = vec3<f32>(
+      sin(time_s * 3.1 + phase) * 0.7 + wind_l.x * 0.004,
+      sin(time_s * 2.3 + phase * 0.7) * 0.25,
+      cos(time_s * 2.7 + phase * 1.1) * 0.7 + wind_l.z * 0.004,
+    ) * (flutter_amp * tip_w);
+    disp += breeze;
+  }
+  let rad_3d = length(sc);
+  if (rad_3d > 0.02) {
+    let out_dir = sc / rad_3d;
+    let radial = dot(disp, out_dir);
+    if (radial < 0.0) {
+      disp -= out_dir * (radial * 0.72);
+    }
+  }
+  return disp;
 }
 
 @vertex
@@ -153,6 +191,9 @@ fn vs_main(
   var rest_p = pos;
   if (inst.skin_meta.y >= 0.0 && inst.skin_meta.w < 0.0) {
     rest_p += eval_body_shader_jiggle(pos, u32(inst.skin_meta.y));
+  } else if (inst.skin_meta.y <= -1.5 && inst.skin_meta.w < 0.0) {
+    let actor_base = u32(-(inst.skin_meta.y + 2.0) + 0.5);
+    rest_p += eval_hair_shader_jiggle(pos, actor_base, frame.camera_pos.w);
   }
   var local_pos = (skin * vec4<f32>(rest_p, 1.0)).xyz;
   let local_norm = normalize((skin * vec4<f32>(norm, 0.0)).xyz);
@@ -285,11 +326,13 @@ fn sample_shadow_atlas(world_pos: vec3<f32>, world_norm: vec3<f32>, light: GpuLi
 }
 
 fn capsule_shadow_factor(world_pos: vec3<f32>, l_dir: vec3<f32>, light_dist: f32, owner_palette: f32) -> f32 {
+  let eff_owner = select(owner_palette, -(owner_palette + 2.0), owner_palette <= -1.5);
   let count = min(u32(frame.fx_flags.w), 64u);
   var vis = 1.0;
   for (var i = 0u; i < count; i = i + 1u) {
     let cap = capsules[i];
-    if (owner_palette >= 0.0 && abs(cap.p1_owner.w - owner_palette) < 0.5) {
+    let cap_owner = select(-1.0, floor(cap.p1_owner.w), cap.p1_owner.w >= 0.0);
+    if (eff_owner >= 0.0 && abs(cap_owner - eff_owner) < 0.5) {
       continue;
     }
     let pa = cap.p0_r.xyz - world_pos;
@@ -399,8 +442,14 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
     let tex_blend = select(1.0, 0.88, inst.skin_meta.x > 0.5);
     albedo = mix(albedo, albedo * diff_lin, tex_blend);
     tex_alpha = tex_diff.a;
-    let T = normalize(in.world_tangent.xyz);
-    let B = normalize(cross(N, T)) * in.world_tangent.w;
+    let raw_t = in.world_tangent.xyz;
+    var t_orth = raw_t - N * dot(N, raw_t);
+    if (dot(t_orth, t_orth) < 1e-4) {
+      let fb = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(N.x) > 0.9);
+      t_orth = fb - N * dot(N, fb);
+    }
+    let T = normalize(t_orth);
+    let B = cross(N, T) * in.world_tangent.w;
     let norm_scale = select(0.60, 0.18, inst.skin_meta.x > 0.5);
     N = normalize(T * (tex_norm.x * norm_scale) + B * (tex_norm.y * norm_scale) + N * max(tex_norm.z, 0.2));
     if (tex_pbr.a > 0.5) {
@@ -663,6 +712,10 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
       let cap_count = min(u32(frame.fx_flags.w), 64u);
       for (var ci = 0u; ci < cap_count; ci = ci + 1u) {
         let cap = capsules[ci];
+        let rip_w = select(0.0, clamp(fract(cap.p1_owner.w) / 0.45, 0.0, 1.0), cap.p1_owner.w >= 0.0);
+        if (rip_w <= 0.005) {
+          continue;
+        }
         let p0 = cap.p0_r.xyz;
         let p1 = cap.p1_owner.xyz;
         let cr = cap.p0_r.w;
@@ -671,14 +724,14 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
           let t_hit = select(0.5, clamp((surf_y - p0.y) / dy, 0.0, 1.0), abs(dy) > 0.001);
           let hit_xz = mix(p0.xz, p1.xz, t_hit);
           let d_xz = length(in.world_pos.xz - hit_xz);
-          let env = smoothstep(1.05, cr * 0.55, d_xz) * smoothstep(cr * 0.25, cr * 0.85, d_xz);
-          let ring = smoothstep(0.28, 0.52, sin((d_xz - cr * 0.5) * 28.0 - time_s * 4.8));
-          let collar = smoothstep(cr * 1.45, cr * 0.75, d_xz);
-          cap_ripple = max(cap_ripple, ring * env * 0.88 + collar * 0.72);
+          let env = smoothstep(0.46, cr * 0.55, d_xz) * smoothstep(cr * 0.25, cr * 0.85, d_xz);
+          let ring = smoothstep(0.38, 0.78, sin((d_xz - cr * 0.5) * 34.0 - time_s * 4.2));
+          let collar = smoothstep(cr * 1.25, cr * 0.72, d_xz);
+          cap_ripple = max(cap_ripple, (ring * env * 0.42 + collar * 0.30) * rip_w);
         }
       }
-      color = color * 0.30 + depth_col * 0.68 + vec3<f32>(0.36, 0.96, 1.0) * (caustics * 0.62 + fres * 0.26) + vec3<f32>(0.76, 0.99, 1.0) * (rim_ring * 0.52 + cap_ripple * 0.72);
-      alpha = clamp(0.64 + fres * 0.20 + rim_ring * 0.22 + cap_ripple * 0.24, 0.0, 0.96);
+      color = color * 0.30 + depth_col * 0.68 + vec3<f32>(0.36, 0.96, 1.0) * (caustics * 0.62 + fres * 0.26) + vec3<f32>(0.76, 0.99, 1.0) * (rim_ring * 0.52 + cap_ripple * 0.42);
+      alpha = clamp(0.64 + fres * 0.20 + rim_ring * 0.22 + cap_ripple * 0.12, 0.0, 0.96);
     } else {
       let caustics = water_caustics(in.world_pos.xz, time_s);
       let edge_d = max(abs(in.local_pos.x), abs(in.local_pos.z));
@@ -689,35 +742,57 @@ fn fs_shade(in: VsOut) -> vec4<f32> {
       let cap_count = min(u32(frame.fx_flags.w), 64u);
       for (var ci = 0u; ci < cap_count; ci = ci + 1u) {
         let cap = capsules[ci];
+        let rip_w = select(0.0, clamp(fract(cap.p1_owner.w) / 0.45, 0.0, 1.0), cap.p1_owner.w >= 0.0);
+        if (rip_w <= 0.005) {
+          continue;
+        }
         if (cap.p0_r.y < 0.5) {
           let d_xz = length(in.world_pos.xz - cap.p0_r.xz);
-          let ring = sin(d_xz * 26.0 - time_s * 5.0) * 0.5 + 0.5;
-          cap_ripple = max(cap_ripple, ring * smoothstep(0.75, 0.15, d_xz));
+          let ring = sin(d_xz * 32.0 - time_s * 4.2) * 0.5 + 0.5;
+          cap_ripple = max(cap_ripple, ring * smoothstep(0.42, 0.10, d_xz) * 0.42 * rip_w);
         }
       }
-      color = color * 0.45 + depth_col * (0.55 + caustics * 0.85) + vec3<f32>(0.45, 0.78, 1.0) * (rim_ring * 0.45 + cap_ripple * 0.5 + fres * 0.4);
+      color = color * 0.45 + depth_col * (0.55 + caustics * 0.85) + vec3<f32>(0.45, 0.78, 1.0) * (rim_ring * 0.45 + cap_ripple * 0.32 + fres * 0.4);
       alpha = clamp(0.68 + fres * 0.22 + rim_ring * 0.2, 0.0, 0.96);
     }
   } else if (!bypass && inst.extra_flags.w > 0.5) {
-    let u_wing = clamp(abs(in.local_pos.x) * 1.45, 0.0, 1.0);
-    let v_wing = clamp((in.local_pos.y - 0.85) * 1.6, 0.0, 1.0);
-    let vein = pow(abs(sin(u_wing * 14.0 + sin(v_wing * 9.0) * 1.5)), 8.0) * 0.55
-             + pow(abs(sin(v_wing * 18.0 - u_wing * 6.0)), 10.0) * 0.45;
-    let fres = pow(1.0 - ndotv, 2.6);
+    let wu = clamp(in.uv.x, 0.0, 1.0);
+    let wv = clamp(in.uv.y, 0.0, 1.0);
+    let fres = pow(1.0 - ndotv, 2.2);
+    // Mother-of-pearl thin-film irid driven smoothly by view angle, organic diagonal warp, and slow time drift
+    let film_phase = fres * 1.45 + wu * 0.85 + sin(wv * 3.14159) * 0.25 + time_s * 0.14;
+    let opal = 0.5 + 0.5 * cos(6.28318 * film_phase + vec3<f32>(0.0, 1.85, 3.65));
+    let pastel_opal = mix(vec3<f32>(0.92, 0.78, 0.98), opal, 0.55);
+    // Honor custom_emissive vein filigree texture; fallback to subtle organic radial fan if untextured
+    let tex_vein = clamp(max(custom_emissive.r, max(custom_emissive.g, custom_emissive.b)), 0.0, 1.0);
+    let fallback_vein = pow(clamp(1.0 - abs(sin((wv - 0.5) * 10.5 - wu * 1.8)), 0.0, 1.0), 10.0) * smoothstep(0.02, 0.30, wu);
+    let vein = select(fallback_vein, tex_vein, inst.skin_meta.z > 0.5);
+    // Outward-flowing bioluminescent wave along wing veins
+    let pulse = smoothstep(0.20, 1.0, sin(wu * 5.5 - time_s * 2.1 + wv * 1.4) * 0.5 + 0.5);
+    // Subtle drifting starlight fairy-dust micro-sparkles across outer wing
+    let sp_uv = vec2<f32>(wu * 34.0, wv * 34.0);
+    let sp_cell = floor(sp_uv);
+    let sp_f = fract(sp_uv) - vec2<f32>(0.5);
+    let sp_h = hash21(sp_cell);
+    let sp_twinkle = pow(max(0.0, sin(time_s * 3.2 + sp_h * 37.0)), 6.0);
+    let sp_dot = smoothstep(0.24, 0.03, length(sp_f)) * step(0.76, sp_h);
+    let sparkle = sp_dot * sp_twinkle * smoothstep(0.22, 0.65, wu) * (0.45 + 0.85 * fres);
+    let edge_rim = smoothstep(0.76, 0.99, wu) * 0.55;
+    let flux_norm = clamp(exotic_flux, 0.0, 1.35);
+
     if (stylized_toon) {
-      let pink_accent = mix(vec3<f32>(1.0, 0.42, 0.78), frame.accent_rgb.rgb, 0.42);
-      let vein_cel = smoothstep(0.06, 0.38, vein);
-      let irid = mix(vec3<f32>(0.58, 0.28, 0.96), vec3<f32>(0.20, 0.90, 0.98), clamp(1.0 - ndotv, 0.0, 1.0));
-      let mem_col = mix(mix(albedo, pink_accent, 0.52), mix(pink_accent, irid, 0.35), clamp(vein_cel + fres * 0.5, 0.0, 1.0));
-      let glow = (0.14 + clamp(exotic_flux, 0.0, 1.0) * 0.55) * (0.14 + 0.28 * vein_cel + 0.18 * fres);
-      color = color * 0.52 + mem_col * (0.14 + glow + fres * 0.16);
-      alpha = clamp(0.36 + vein_cel * 0.40 + fres * 0.24, 0.0, 0.90);
+      let rose_pearl = mix(albedo, vec3<f32>(1.0, 0.72, 0.92), 0.38);
+      let orchid_irid = mix(pastel_opal, mix(frame.accent_rgb.rgb, vec3<f32>(0.36, 0.94, 1.0), fres), 0.45);
+      let mem_col = mix(rose_pearl, orchid_irid, clamp(0.28 + wu * 0.36 + fres * 0.55, 0.0, 1.0));
+      let vein_glow = vein * (0.28 + 0.52 * pulse) * (0.35 + 0.45 * flux_norm);
+      let rim_glow = (fres * 0.42 + edge_rim * 0.32) * orchid_irid;
+      color = color * 0.46 + mem_col * (0.26 + vein * 0.25) + orchid_irid * vein_glow + rim_glow + vec3<f32>(1.0, 0.95, 1.0) * sparkle * 0.95;
+      alpha = clamp(0.32 + vein * 0.44 + fres * 0.32 + edge_rim * 0.22 + sparkle * 0.25, 0.0, 0.92);
     } else {
-      let film = 0.5 + 0.5 * cos(6.28318 * (ndotv * 1.6 + u_wing * 0.7) + vec3<f32>(0.0, 2.1, 4.2));
-      let mem_col = mix(albedo, mix(vec3<f32>(0.76, 0.52, 0.98), film, 0.32), clamp(vein + fres * 0.45, 0.0, 1.0));
-      let glow = clamp(exotic_flux, 0.0, 1.35) * (0.12 + 0.22 * vein + 0.14 * fres);
-      color = color * 0.78 + mem_col * (0.14 + glow + fres * 0.18);
-      alpha = clamp(0.32 + vein * 0.36 + fres * 0.24, 0.0, 0.88);
+      let mem_col = mix(albedo, pastel_opal, clamp(0.30 + wu * 0.32 + fres * 0.55, 0.0, 1.0));
+      let vein_glow = vein * (0.24 + 0.48 * pulse) * (0.30 + 0.42 * flux_norm);
+      color = color * 0.62 + mem_col * (0.22 + fres * 0.28) + pastel_opal * (vein_glow + fres * 0.22 + edge_rim * 0.18) + vec3<f32>(1.0, 0.95, 1.0) * sparkle * 0.85;
+      alpha = clamp(0.30 + vein * 0.42 + fres * 0.32 + edge_rim * 0.20 + sparkle * 0.22, 0.0, 0.90);
     }
   } else if (stylized_toon && inst.extra_flags.x > 0.01) {
     let tf_fres = pow(1.0 - ndotv, 1.8);

@@ -415,15 +415,31 @@ def weld_seam_normals_between_glbs(
             continue
         bnd = read_accessor(bg, bbb_raw, int(bt["NORMAL"])).astype(np.float32).copy()
         hnd = read_accessor(hg, hbb_raw, int(ht["NORMAL"])).astype(np.float32).copy()
-        for bi, hi in pairs:
+        for b_grp, h_grp in pos_groups.values():
             if write_body and write_head:
-                avg_d = (0.5 * (bnd[bi] + hnd[hi])).astype(np.float32)
-                bnd[bi] = avg_d
-                hnd[hi] = avg_d
+                avg_n = (
+                    np.sum((bn[b_grp] + bnd[b_grp]).astype(np.float64), axis=0)
+                    + np.sum((hn[h_grp] + hnd[h_grp]).astype(np.float64), axis=0)
+                )
+                ln = float(np.linalg.norm(avg_n))
+                if ln > 1e-8:
+                    u = (avg_n / ln).astype(np.float32)
+                    for bi in b_grp:
+                        bnd[bi] = u - bn[bi]
+                    for hi in h_grp:
+                        hnd[hi] = u - hn[hi]
             elif write_head and not write_body:
-                hnd[hi] = bnd[bi]
+                avg_n = np.sum((bn[b_grp] + bnd[b_grp]).astype(np.float64), axis=0)
+                ln = float(np.linalg.norm(avg_n))
+                u = (avg_n / ln).astype(np.float32) if ln > 1e-8 else (bn[b_grp[0]] + bnd[b_grp[0]])
+                for hi in h_grp:
+                    hnd[hi] = u - hn[hi]
             elif write_body and not write_head:
-                bnd[bi] = hnd[hi]
+                avg_n = np.sum((hn[h_grp] + hnd[h_grp]).astype(np.float64), axis=0)
+                ln = float(np.linalg.norm(avg_n))
+                u = (avg_n / ln).astype(np.float32) if ln > 1e-8 else (hn[h_grp[0]] + hnd[h_grp[0]])
+                for bi in b_grp:
+                    bnd[bi] = u - bn[bi]
         b_norm_targets[int(bt["NORMAL"])] = bnd
         h_norm_targets[int(ht["NORMAL"])] = hnd
 

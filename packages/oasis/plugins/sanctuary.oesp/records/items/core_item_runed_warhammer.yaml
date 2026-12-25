@@ -19,8 +19,8 @@ data:
       equip_slot: right_hand
       grip_euler_deg:
       - 90.0
-      - -20.0
-      - 0.0
+      - 20.0
+      - 180.0
       id: grip_haft
       offset:
       - 0.0

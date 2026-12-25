@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1901
+editor_id: sanctuary:anim_attack_1h_r
+data:
+  clip_name: attack_1h_r
+  category: Combat
+  duration_s: 1.1000
+  looping: false
+  full_body: true
+  clip_path: animations/attack_1h_r.glb

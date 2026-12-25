@@ -1869,9 +1869,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
 
         let cam_head_pos = session.camera_head_pos();
 
-        let (eye, target) = session
-            .camera
-            .compute_eye_and_target_in_bounds(cam_head_pos, session.world.cell.bounds_m);
+        let (eye, target) = session.camera.compute_eye_and_target_with_obstacles(
+            cam_head_pos,
+            session.world.cell.bounds_m,
+            &session.xpbd.static_obstacles,
+        );
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
         let proj = mat4_reverse_z_perspective(
             horizontal_fov_to_vertical_rad(session.camera.fov_deg, aspect),
@@ -2183,9 +2185,20 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                 };
 
                 // Approximate torso + head + lower-leg capsules in world space for soft shadows & water limb-ripples
+                let ripple_w = session
+                    .actor_water_ripple
+                    .get(&ent.ref_id)
+                    .copied()
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 1.0);
+                let owner_and_ripple = if palette_offset >= 0.0 {
+                    palette_offset + ripple_w * 0.45
+                } else {
+                    -1.0
+                };
                 if capsule_floats.len() / CAPSULE_FLOATS + 2 <= MAX_CAPSULES {
                     if let Some(ai) = session.xpbd.actors.iter().position(|a| a.ref_id == ent.ref_id) {
-                        for cap in session.xpbd.actor_shadow_capsules(ai, palette_offset) {
+                        for cap in session.xpbd.actor_shadow_capsules(ai, owner_and_ripple) {
                             capsule_floats.extend_from_slice(&cap);
                         }
                         if capsule_floats.len() / CAPSULE_FLOATS + 2 <= MAX_CAPSULES {
@@ -2199,22 +2212,22 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                                 let p_fr = session.xpbd.bodies[fr].pos;
                                 capsule_floats.extend_from_slice(&[
                                     p_fl[0], p_fl[1], p_fl[2], 0.068,
-                                    p_tl[0], p_tl[1], p_tl[2], palette_offset,
+                                    p_tl[0], p_tl[1], p_tl[2], owner_and_ripple,
                                 ]);
                                 capsule_floats.extend_from_slice(&[
                                     p_fr[0], p_fr[1], p_fr[2], 0.068,
-                                    p_tr[0], p_tr[1], p_tr[2], palette_offset,
+                                    p_tr[0], p_tr[1], p_tr[2], owner_and_ripple,
                                 ]);
                             }
                         }
                     } else {
                         capsule_floats.extend_from_slice(&[
                             ent.position[0], ent.position[1] + 0.35, ent.position[2], 0.22,
-                            ent.position[0], ent.position[1] + 1.35, ent.position[2], palette_offset,
+                            ent.position[0], ent.position[1] + 1.35, ent.position[2], owner_and_ripple,
                         ]);
                         capsule_floats.extend_from_slice(&[
                             ent.position[0], ent.position[1] + 1.40, ent.position[2], 0.14,
-                            ent.position[0], ent.position[1] + 1.65, ent.position[2], palette_offset,
+                            ent.position[0], ent.position[1] + 1.65, ent.position[2], owner_and_ripple,
                         ]);
                     }
                 }
@@ -2574,6 +2587,11 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     let mut draw_model = model;
                     let mut draw_pal_off = palette_offset;
                     let is_socket_att = att_mesh_opt.is_some_and(|m| m.attach_socket.is_some());
+                    let is_hair_shader_jiggle = is_socket_att
+                        && !used_dynamic_body_cloth
+                        && att_mesh_opt.and_then(|m| m.physics_mode.as_deref()) == Some("shader_jiggle")
+                        && att_mesh_opt.is_none_or(|m| m.local_skeleton.is_none())
+                        && palette_offset >= 0.0;
                     if used_dynamic_body_cloth {
                         // Per-vertex XPBD cloth outputs vertices in actor-local space with actor transform via `model` only
                         draw_pal_off = -1.0;
@@ -2584,7 +2602,9 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                             .or_else(|| session.assets.skeleton.rest_socket_world_matrix(sock))
                             .unwrap_or_else(oasis_core::skeleton::mat4_identity);
                         draw_model = mat4_mul(&model, &mount_m);
-                        if let Some(s) = att_state.filter(|s| !s.palette.is_empty()) {
+                        if is_hair_shader_jiggle {
+                            draw_pal_off = -(palette_offset + 2.0);
+                        } else if let Some(s) = att_state.filter(|s| !s.palette.is_empty()) {
                             if palette_cursor + s.palette.len() <= max_palette_mats {
                                 draw_pal_off = palette_cursor as f32;
                                 for m in &s.palette {
@@ -2605,7 +2625,7 @@ fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                         ) && (s.jiggle_enabled == Some(false)
                             || s.cloth_sim.as_ref().is_some_and(|c| c.enabled))
                     });
-                    let rough_floor_packed = if !is_socket_att && part_name == "body" && actor_body_jiggle_allowed {
+                    let rough_floor_packed = if (!is_socket_att && part_name == "body" && actor_body_jiggle_allowed) || is_hair_shader_jiggle {
                         -0.24
                     } else {
                         0.24

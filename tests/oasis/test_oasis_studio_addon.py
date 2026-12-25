@@ -816,7 +816,7 @@ Path({json.dumps(str(report_path))}).write_text(json.dumps({{
                 "record_type": "Actor",
                 "record_data": {
                     "sex": "female",
-                    "height_m": 1.805,
+                    "height_m": 1.702,
                     "scale": 1.0,
                     "body_morphs": {"female": 1.0},
                     "body_meshes": {
@@ -2478,7 +2478,7 @@ Path({json.dumps(str(rep_path))}).write_text(json.dumps({{
                 encoding="utf-8",
             )
             (ws["mod"] / "records/actors/synth_mod_actor_sebile.yaml").write_text(
-                "record_type: Actor\nlocal_id: 20\neditor_id: synth_mod:actor_sebile\ndata:\n  archetype: humanoid\n  sex: female\n  height_m: 1.805\n  mind: { controller: reflex, default_posture: standing, packages: [] }\n  body_parts: { body: { material_mg: { Si: 10000 } } }\n  body_meshes:\n    body: meshes/actors/humanoid/body_base.glb\n    head: meshes/actors/humanoid/heads/head_default.glb\n    eyes: meshes/actors/humanoid/eyes/eyes_default.glb\n",
+                "record_type: Actor\nlocal_id: 20\neditor_id: synth_mod:actor_sebile\ndata:\n  archetype: humanoid\n  sex: female\n  height_m: 1.702\n  mind: { controller: reflex, default_posture: standing, packages: [] }\n  body_parts: { body: { material_mg: { Si: 10000 } } }\n  body_meshes:\n    body: meshes/actors/humanoid/body_base.glb\n    head: meshes/actors/humanoid/heads/head_default.glb\n    eyes: meshes/actors/humanoid/eyes/eyes_default.glb\n",
                 encoding="utf-8",
             )
             base_hashes_before = {
@@ -2497,7 +2497,7 @@ Path({json.dumps(str(rep_path))}).write_text(json.dumps({{
                 "record_type": "Actor",
                 "record_data": {
                     "sex": "female",
-                    "height_m": 1.805,
+                    "height_m": 1.702,
                     "body_morphs": {"female": 1.0},
                     "body_meshes": {
                         "body": "meshes/actors/humanoid/body_base.glb",
@@ -2638,7 +2638,7 @@ except ValueError:
                 "data": {
                     "archetype": "humanoid",
                     "sex": "female",
-                    "height_m": 1.805,
+                    "height_m": 1.702,
                     "mind": {"controller": "reflex", "default_posture": "standing", "packages": []},
                     "body_parts": {"body": {"material_mg": {"Si": 10000}}},
                     "body_meshes": {
@@ -2816,7 +2816,7 @@ assert float(pos[:, 1].max()) > 0.14, f"Expected baked +Z_bl shift/scale in glTF
                 "data": {
                     "archetype": "humanoid",
                     "sex": "female",
-                    "height_m": 1.805,
+                    "height_m": 1.702,
                     "mind": {"controller": "reflex", "default_posture": "standing", "packages": []},
                     "body_parts": {"body": {"material_mg": {"Si": 10000}}},
                     "body_meshes": {

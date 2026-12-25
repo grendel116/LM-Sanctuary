@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1907
+editor_id: sanctuary:anim_bow_draw
+data:
+  clip_name: bow_draw
+  category: Combat
+  duration_s: 0.6667
+  looping: false
+  full_body: true
+  clip_path: animations/bow_draw.glb

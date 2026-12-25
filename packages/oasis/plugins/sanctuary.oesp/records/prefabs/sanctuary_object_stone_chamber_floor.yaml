@@ -21,8 +21,8 @@ data:
         Si: 40000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 1.0
-      - 1.0
+      - 0.90
+      - 0.94
       - 1.0
       finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png
@@ -33,8 +33,8 @@ data:
         Si: 15000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 1.0
-      - 1.0
+      - 0.90
+      - 0.94
       - 1.0
       finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png
@@ -45,8 +45,8 @@ data:
         Ca: 45000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 1.0
-      - 1.0
+      - 0.90
+      - 0.94
       - 1.0
       finish_roughness: 0.88
       diffuse_map: textures/architecture/chamber_stone_d.png

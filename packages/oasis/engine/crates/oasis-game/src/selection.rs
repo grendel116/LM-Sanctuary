@@ -503,8 +503,8 @@ fn evaluate_selection_with_ammo(
         return;
     }
 
-    let room_half = bounds_m[0] * 0.5;
-    let (cam_eye, sight_dir) = camera.sight_ray(player_head_world, room_half);
+    let (cam_eye, sight_dir) =
+        camera.sight_ray_with_obstacles(player_head_world, bounds_m, &xpbd.static_obstacles);
     let horiz_len = (sight_dir[0] * sight_dir[0] + sight_dir[2] * sight_dir[2]).sqrt();
     let fwd_xz = if horiz_len > 1e-4 {
         [sight_dir[0] / horiz_len, sight_dir[2] / horiz_len]

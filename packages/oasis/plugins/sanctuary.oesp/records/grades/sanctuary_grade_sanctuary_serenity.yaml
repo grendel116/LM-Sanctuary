@@ -5,19 +5,19 @@ data:
   exposure: 1.0
   bloom_threshold: 1.35
   bloom_intensity: 0.14
-  fog_density: 0.008
+  fog_density: 0.010
   ambient_rgb:
-  - 0.016
-  - 0.018
-  - 0.028
+  - 0.014
+  - 0.020
+  - 0.036
   interior_top_lux:
-  - 0.125
-  - 0.135
-  - 0.14
+  - 0.112
+  - 0.132
+  - 0.165
   interior_bottom_lux:
-  - 0.09
-  - 0.088
-  - 0.082
+  - 0.068
+  - 0.078
+  - 0.096
   accent_rgb:
   - 0.66
   - 0.33

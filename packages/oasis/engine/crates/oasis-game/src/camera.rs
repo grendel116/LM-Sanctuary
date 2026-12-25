@@ -1,4 +1,5 @@
 use oasis_core::records::DialogueCameraConfig;
+use oasis_core::xpbd::{raycast_static_obstacles_padded, StaticObstacle};
 
 #[derive(Debug, Clone)]
 pub struct DialogueCameraState {
@@ -456,6 +457,15 @@ impl PlayerCamera {
         player_head_world: [f32; 3],
         bounds_m: [f32; 3],
     ) -> ([f32; 3], [f32; 3]) {
+        self.compute_eye_and_target_with_obstacles(player_head_world, bounds_m, &[])
+    }
+
+    pub fn compute_eye_and_target_with_obstacles(
+        &self,
+        player_head_world: [f32; 3],
+        bounds_m: [f32; 3],
+        obstacles: &[StaticObstacle],
+    ) -> ([f32; 3], [f32; 3]) {
         let anchor = player_head_world;
         let hx = (bounds_m[0] * 0.5 - 0.25).max(0.5);
         let hz = (bounds_m[2] * 0.5 - 0.25).max(0.5);
@@ -476,6 +486,21 @@ impl PlayerCamera {
             if anchor[2] <= 7.0 {
                 eye[1] = eye[1].clamp(0.25, max_y);
             }
+            if !obstacles.is_empty() {
+                let d = [eye[0] - anchor[0], eye[1] - anchor[1], eye[2] - anchor[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len > 1e-5 {
+                    let dir = [d[0] / len, d[1] / len, d[2] / len];
+                    if let Some(hit_t) = raycast_static_obstacles_padded(obstacles, anchor, dir, len, 0.08) {
+                        let clamped_t = hit_t.clamp(0.0, len);
+                        eye = [
+                            anchor[0] + dir[0] * clamped_t,
+                            anchor[1] + dir[1] * clamped_t,
+                            anchor[2] + dir[2] * clamped_t,
+                        ];
+                    }
+                }
+            }
             let target = [
                 eye[0] + forward[0],
                 eye[1] + forward[1],
@@ -485,27 +510,51 @@ impl PlayerCamera {
         }
 
         let right = [-cy, 0.0, sy];
-        let eye = if anchor[2] <= 7.0 {
-            let origin = [
+        let (origin, mut eye) = if anchor[2] <= 7.0 {
+            let head_origin = [
+                anchor[0].clamp(-hx, hx),
+                (anchor[1] + 0.18).clamp(0.25, max_y),
+                anchor[2].clamp(-hz, hz),
+            ];
+            let mut shoulder_origin = [
                 (anchor[0] + right[0] * self.over_shoulder_x).clamp(-hx, hx),
                 (anchor[1] + 0.18).clamp(0.25, max_y),
                 (anchor[2] + right[2] * self.over_shoulder_x).clamp(-hz, hz),
             ];
+            if self.over_shoulder_x.abs() > 1e-4 && !obstacles.is_empty() {
+                let sd = [
+                    shoulder_origin[0] - head_origin[0],
+                    shoulder_origin[1] - head_origin[1],
+                    shoulder_origin[2] - head_origin[2],
+                ];
+                let slen = (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]).sqrt();
+                if slen > 1e-5 {
+                    let sdir = [sd[0] / slen, sd[1] / slen, sd[2] / slen];
+                    if let Some(hit_t) = raycast_static_obstacles_padded(obstacles, head_origin, sdir, slen, 0.16) {
+                        let clamped_t = hit_t.clamp(0.0, slen);
+                        shoulder_origin = [
+                            head_origin[0] + sdir[0] * clamped_t,
+                            head_origin[1] + sdir[1] * clamped_t,
+                            head_origin[2] + sdir[2] * clamped_t,
+                        ];
+                    }
+                }
+            }
             let desired_eye = [
-                origin[0] - forward[0] * self.third_person_dist,
-                origin[1] - forward[1] * self.third_person_dist,
-                origin[2] - forward[2] * self.third_person_dist,
+                shoulder_origin[0] - forward[0] * self.third_person_dist,
+                shoulder_origin[1] - forward[1] * self.third_person_dist,
+                shoulder_origin[2] - forward[2] * self.third_person_dist,
             ];
             let d = [
-                desired_eye[0] - origin[0],
-                desired_eye[1] - origin[1],
-                desired_eye[2] - origin[2],
+                desired_eye[0] - shoulder_origin[0],
+                desired_eye[1] - shoulder_origin[1],
+                desired_eye[2] - shoulder_origin[2],
             ];
             let mut t = 1.0f32;
             for &(min_b, max_b, o, dir) in &[
-                (-hx, hx, origin[0], d[0]),
-                (0.25, max_y, origin[1], d[1]),
-                (-hz, hz, origin[2], d[2]),
+                (-hx, hx, shoulder_origin[0], d[0]),
+                (0.25, max_y, shoulder_origin[1], d[1]),
+                (-hz, hz, shoulder_origin[2], d[2]),
             ] {
                 if dir > 1e-6 {
                     t = t.min((max_b - o) / dir);
@@ -514,19 +563,62 @@ impl PlayerCamera {
                 }
             }
             let t = t.clamp(0.0, 1.0);
-            [
-                (origin[0] + d[0] * t).clamp(-hx, hx),
-                (origin[1] + d[1] * t).clamp(0.25, max_y),
-                (origin[2] + d[2] * t).clamp(-hz, hz),
-            ]
+            let clamped_eye = [
+                (shoulder_origin[0] + d[0] * t).clamp(-hx, hx),
+                (shoulder_origin[1] + d[1] * t).clamp(0.25, max_y),
+                (shoulder_origin[2] + d[2] * t).clamp(-hz, hz),
+            ];
+            (shoulder_origin, clamped_eye)
         } else {
-            let raw_y = anchor[1] - forward[1] * self.third_person_dist + 0.18;
-            [
-                anchor[0] - forward[0] * self.third_person_dist + right[0] * self.over_shoulder_x,
+            let head_origin = [anchor[0], anchor[1] + 0.18, anchor[2]];
+            let mut shoulder_origin = [
+                anchor[0] + right[0] * self.over_shoulder_x,
+                anchor[1] + 0.18,
+                anchor[2] + right[2] * self.over_shoulder_x,
+            ];
+            if self.over_shoulder_x.abs() > 1e-4 && !obstacles.is_empty() {
+                let sd = [
+                    shoulder_origin[0] - head_origin[0],
+                    shoulder_origin[1] - head_origin[1],
+                    shoulder_origin[2] - head_origin[2],
+                ];
+                let slen = (sd[0] * sd[0] + sd[1] * sd[1] + sd[2] * sd[2]).sqrt();
+                if slen > 1e-5 {
+                    let sdir = [sd[0] / slen, sd[1] / slen, sd[2] / slen];
+                    if let Some(hit_t) = raycast_static_obstacles_padded(obstacles, head_origin, sdir, slen, 0.16) {
+                        let clamped_t = hit_t.clamp(0.0, slen);
+                        shoulder_origin = [
+                            head_origin[0] + sdir[0] * clamped_t,
+                            head_origin[1] + sdir[1] * clamped_t,
+                            head_origin[2] + sdir[2] * clamped_t,
+                        ];
+                    }
+                }
+            }
+            let raw_y = shoulder_origin[1] - forward[1] * self.third_person_dist;
+            let raw_eye = [
+                shoulder_origin[0] - forward[0] * self.third_person_dist,
                 raw_y.max(anchor[1] - 1.35),
-                anchor[2] - forward[2] * self.third_person_dist + right[2] * self.over_shoulder_x,
-            ]
+                shoulder_origin[2] - forward[2] * self.third_person_dist,
+            ];
+            (shoulder_origin, raw_eye)
         };
+
+        if !obstacles.is_empty() {
+            let bd = [eye[0] - origin[0], eye[1] - origin[1], eye[2] - origin[2]];
+            let boom_len = (bd[0] * bd[0] + bd[1] * bd[1] + bd[2] * bd[2]).sqrt();
+            if boom_len > 1e-5 {
+                let boom_dir = [bd[0] / boom_len, bd[1] / boom_len, bd[2] / boom_len];
+                if let Some(hit_t) = raycast_static_obstacles_padded(obstacles, origin, boom_dir, boom_len, 0.18) {
+                    let clamped_t = hit_t.clamp(0.0, boom_len);
+                    eye = [
+                        origin[0] + boom_dir[0] * clamped_t,
+                        origin[1] + boom_dir[1] * clamped_t,
+                        origin[2] + boom_dir[2] * clamped_t,
+                    ];
+                }
+            }
+        }
 
         let look_at = [
             anchor[0] + forward[0] * 4.0 + right[0] * (self.over_shoulder_x * 0.4),
@@ -548,6 +640,20 @@ impl PlayerCamera {
         let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
         (eye, [dx / len, dy / len, dz / len])
     }
+
+    pub fn sight_ray_with_obstacles(
+        &self,
+        player_head_world: [f32; 3],
+        bounds_m: [f32; 3],
+        obstacles: &[StaticObstacle],
+    ) -> ([f32; 3], [f32; 3]) {
+        let (eye, look_at) = self.compute_eye_and_target_with_obstacles(player_head_world, bounds_m, obstacles);
+        let dx = look_at[0] - eye[0];
+        let dy = look_at[1] - eye[1];
+        let dz = look_at[2] - eye[2];
+        let len = (dx * dx + dy * dy + dz * dz).sqrt().max(1e-5);
+        (eye, [dx / len, dy / len, dz / len])
+    }
 }
 
 
@@ -563,5 +669,66 @@ mod engine_camera_tests {
         assert!(cam.first_person);
         let (eye, _) = cam.compute_eye_and_target([0.0, 1.6, 0.0], 5.0);
         assert!(eye[0].abs() <= 5.0 && eye[2].abs() <= 5.0);
+    }
+
+    #[test]
+    fn camera_reacts_to_closed_door_and_passes_through_open_doorway() {
+        let bounds = [14.0, 6.0, 14.0];
+        // Doorway at z = 4.0: flanking jambs always block, center leaf blocks only when shut
+        let jamb_l = StaticObstacle::Box {
+            center: [-1.05, 1.59, 4.0],
+            half: [0.20, 1.59, 0.21],
+        };
+        let jamb_r = StaticObstacle::Box {
+            center: [1.05, 1.59, 4.0],
+            half: [0.20, 1.59, 0.21],
+        };
+        let closed_leaf = StaticObstacle::Box {
+            center: [0.0, 1.59, 4.0],
+            half: [0.92, 1.59, 0.21],
+        };
+        let closed_obstacles = vec![jamb_l.clone(), jamb_r.clone(), closed_leaf];
+        let open_obstacles = vec![jamb_l, jamb_r];
+
+        // 1. 3rd-person player at z=3.2 looking away from closed door (yaw=PI => forward=-Z, boom=+Z toward door z=4.0)
+        let mut cam = PlayerCamera::default();
+        cam.yaw = std::f32::consts::PI;
+        cam.pitch = 0.0;
+        cam.third_person_dist = 2.6;
+        let (eye_closed, _) = cam.compute_eye_and_target_with_obstacles([0.0, 1.55, 3.2], bounds, &closed_obstacles);
+        // Door near face is at z = 4.0 - 0.21 = 3.79; padded stop <= 3.79 - 0.17 = 3.62
+        assert!(
+            eye_closed[2] <= 3.62,
+            "3rd-person camera clipped into closed door: z={}",
+            eye_closed[2]
+        );
+
+        // 2. Opening the door (removing closed_leaf) lets the 3rd-person boom extend through the doorway
+        let (eye_open, _) = cam.compute_eye_and_target_with_obstacles([0.0, 1.55, 3.2], bounds, &open_obstacles);
+        assert!(
+            eye_open[2] > 5.0,
+            "3rd-person camera blocked by open doorway: z={}",
+            eye_open[2]
+        );
+
+        // 3. Standing right in front of closed door (z=3.65, inside 0.18m pad) looking AT the door (yaw=0, boom toward -Z):
+        // boom moves away from door into open space and must NOT pin eye to 0.0!
+        cam.yaw = 0.0;
+        let (eye_facing_door, _) = cam.compute_eye_and_target_with_obstacles([0.0, 1.55, 3.65], bounds, &closed_obstacles);
+        assert!(
+            eye_facing_door[2] < 2.0,
+            "camera looking at closed door was falsely pinned to origin: z={}",
+            eye_facing_door[2]
+        );
+
+        // 4. 1st-person lens approaching closed door (head at z=3.62 facing door yaw=0 => +Z) clamps before door face (3.79)
+        cam.toggle_pov();
+        cam.yaw = 0.0;
+        let (fp_eye, _) = cam.compute_eye_and_target_with_obstacles([0.0, 1.55, 3.62], bounds, &closed_obstacles);
+        assert!(
+            fp_eye[2] <= 3.72,
+            "1st-person near lens clipped closed door: z={}",
+            fp_eye[2]
+        );
     }
 }

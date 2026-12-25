@@ -1328,8 +1328,8 @@ export async function saveActorPreviewToForm(editorId) {
     const n = Math.max(0, Math.min(1, Number(v) || 0));
     if (n > 0.001) cleanMorphs[k] = Number(n.toFixed(3));
   }
-  const fem = Number(cleanMorphs.female || 0);
-  const defaultH = fem >= 0.5 ? 1.805 : 1.837;
+  const fem = Math.max(0, Math.min(1, Number(cleanMorphs.female || 0)));
+  const defaultH = 1.803 - 0.101 * fem;
   const fallbackScale = rec.data?.height_m ? Number(rec.data.height_m) / defaultH : 1.0;
   const actorScale = Math.max(
     0.5,
@@ -1369,8 +1369,13 @@ export async function isolateObjectForForge(editorId, tab = null) {
   const nextActorPreview =
     rec?.record_type === 'Actor'
       ? (() => {
-          const fem = Number(rec.data?.body_morphs?.female || 0) >= 0.5 || rec.data?.sex === 'female';
-          const defaultH = fem ? 1.805 : 1.837;
+          const fem =
+            rec.data?.body_morphs?.female != null
+              ? Math.max(0, Math.min(1, Number(rec.data.body_morphs.female) || 0))
+              : rec.data?.sex === 'female'
+                ? 1
+                : 0;
+          const defaultH = 1.803 - 0.101 * fem;
           const rawSc =
             rec.data?.scale != null && Number(rec.data.scale) > 0
               ? Number(rec.data.scale)

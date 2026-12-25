@@ -3,7 +3,7 @@ local_id: 1
 editor_id: sanctuary:actor_visitor
 data:
   archetype: humanoid_visitor
-  height_m: 1.837
+  height_m: 1.803
   mind:
     controller: player
     default_posture: standing
@@ -31,12 +31,36 @@ data:
       - 0.98
       finish_roughness: 0.05
       diffuse_map: textures/actors/visitor/blue_eye_d.png
+    hair:
+      material_mg:
+        Bio: 45000
+        S: 3000
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.18
+      - 0.13
+      - 0.10
+      finish_roughness: 0.44
+      use_skin_pigment: false
+    facial_hair:
+      material_mg:
+        Bio: 18000
+        S: 1200
+      surface_coat_mg: {}
+      pigment_rgb:
+      - 0.18
+      - 0.13
+      - 0.10
+      finish_roughness: 0.48
+      use_skin_pigment: false
   sex: male
   body_morphs: {}
   skeleton_path: meshes/actors/humanoid/skeleton.glb
   body_meshes:
     body: meshes/actors/humanoid/body_base.glb
     eyes: meshes/actors/humanoid/eyes/eyes_default.glb
+    facial_hair: meshes/actors/humanoid/facial_hair/visitor_mustache_goatee.glb
+    hair: meshes/actors/humanoid/hair/visitor_shaggy_hair.glb
     head: meshes/actors/humanoid/heads/head_default.glb
     pelvis: meshes/actors/humanoid/pelvis/visitor_male_bits.glb
   anim_rules_path: meshes/actors/humanoid/animations/replacer_rules.yaml

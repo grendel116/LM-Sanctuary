@@ -226,15 +226,15 @@ data:
     scrotum:
       small:
         stiffness_lin:
-        - 115
-        - 95
-        - 115
+        - 48
+        - 38
+        - 48
         stiffness_quad:
-        - 2050
-        - 1850
-        - 2050
-        damping: 6.2
-        gravity_sag: 0.14
+        - 650
+        - 550
+        - 650
+        damping: 3.6
+        gravity_sag: 0.12
         min_offset_m:
         - 0.012
         - 0.014
@@ -247,15 +247,15 @@ data:
         squish_gain: 2.6
       large:
         stiffness_lin:
-        - 85
-        - 70
-        - 85
+        - 38
+        - 30
+        - 38
         stiffness_quad:
-        - 1750
-        - 1600
-        - 1750
-        damping: 5.4
-        gravity_sag: 0.18
+        - 520
+        - 440
+        - 520
+        damping: 3.2
+        gravity_sag: 0.15
         min_offset_m:
         - 0.015
         - 0.018
@@ -283,10 +283,10 @@ data:
     - 0.12
     - 0.50
   anatomy_chain:
-    spring_stiffness: 75
-    damping: 0.91
-    gravity_y: -0.95
-    buoyancy_acc: 3.5
+    spring_stiffness: 28
+    damping: 0.945
+    gravity_y: -2.4
+    buoyancy_acc: 5.0
   wings:
     spring_stiffness: 44
     damping: 0.88

@@ -875,7 +875,72 @@ function suggestEditorId(cat, existingRecords = [], activePluginId = 'sanctuary'
 
 const ITEM_CLASSES = new Set(['Weapon', 'Armor', 'Potion', 'Book', 'Ammo']);
 
-function starterTemplateFor(cat, editorId) {
+const CORE_HUMANOID_ASSETS = Object.freeze({
+  skeleton_path: 'meshes/actors/humanoid/skeleton.glb',
+  anim_rules_path: 'meshes/actors/humanoid/animations/replacer_rules.yaml',
+  body_meshes: Object.freeze({
+    body: 'meshes/actors/humanoid/body_base.glb',
+    head: 'meshes/actors/humanoid/heads/head_default.glb',
+    eyes: 'meshes/actors/humanoid/eyes/eyes_default.glb',
+  }),
+  eye_part: Object.freeze({
+    material_mg: { Bio: 18000, H2O: 12000 },
+    surface_coat_mg: {},
+    pigment_rgb: [0.42, 0.28, 0.16],
+    finish_roughness: 0.05,
+    diffuse_map: 'textures/actors/humanoid/eye_brown_d.png',
+  }),
+});
+
+const CORE_BODY_PRESETS = Object.freeze({
+  female: Object.freeze({
+    height_m: 1.702,
+    body_morphs: { female: 1.0 },
+    body: {
+      material_mg: { Bio: 44000000, Ca: 3200000, H2O: 11000000 },
+      surface_coat_mg: {},
+      pigment_rgb: [0.92, 0.77, 0.69],
+      finish_roughness: 0.5,
+    },
+  }),
+  male: Object.freeze({
+    height_m: 1.803,
+    body_morphs: {},
+    body: {
+      material_mg: { Bio: 52000000, Ca: 3800000, H2O: 14000000 },
+      surface_coat_mg: {},
+      pigment_rgb: [0.87, 0.7, 0.6],
+      finish_roughness: 0.5,
+    },
+  }),
+});
+
+function cloneJson(val) {
+  return JSON.parse(JSON.stringify(val));
+}
+
+function buildCoreActorTemplate({ sex = 'female', controller = 'reflex', defaultPosture = 'standing' } = {}) {
+  const normSex = sex === 'male' ? 'male' : 'female';
+  const preset = CORE_BODY_PRESETS[normSex];
+  return {
+    archetype: 'humanoid',
+    sex: normSex,
+    scale: 1.0,
+    height_m: preset.height_m,
+    skeleton_path: CORE_HUMANOID_ASSETS.skeleton_path,
+    anim_rules_path: CORE_HUMANOID_ASSETS.anim_rules_path,
+    body_morphs: cloneJson(preset.body_morphs),
+    body_meshes: cloneJson(CORE_HUMANOID_ASSETS.body_meshes),
+    body_parts: {
+      body: cloneJson(preset.body),
+      eyes: cloneJson(CORE_HUMANOID_ASSETS.eye_part),
+    },
+    mind: { controller, default_posture: defaultPosture, packages: [] },
+    starting_outfit: [],
+  };
+}
+
+export function starterTemplateFor(cat, editorId, opts = {}) {
   if (cat === 'Object') {
     return {
       mesh_archetype: 'box',
@@ -905,13 +970,7 @@ function starterTemplateFor(cat, editorId) {
     };
   }
   if (cat === 'Actor') {
-    return {
-      archetype: 'humanoid',
-      height_m: 1.72,
-      sex: 'female',
-      mind: { controller: 'reflex', default_posture: 'standing' },
-      body_parts: { body: { material_mg: { Bio: 44000000, Ca: 3200000, H2O: 11000000 } } },
-    };
+    return buildCoreActorTemplate(opts);
   }
   if (cat === 'Animation') {
     return {
@@ -937,12 +996,28 @@ function starterTemplateFor(cat, editorId) {
 function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   const records = state.catalog?.records || [];
   const wrap = doc.createElement('section');
-  wrap.className = 'oasis-panel-section';
+  wrap.className = 'oasis-panel-section oasis-modal-stack oasis-create-modal';
 
   let currentCat = normalizeCreateCategory(state.createObjectCategory);
 
+  const metaCard = doc.createElement('div');
+  metaCard.className = 'oasis-form-header oasis-create-meta';
+
+  const pluginBar = doc.createElement('div');
+  pluginBar.className = 'oasis-create-meta-top';
+  const pluginLabel = doc.createElement('span');
+  pluginLabel.className = 'oasis-field-muted';
+  pluginLabel.textContent = 'Target Plugin';
+  const pluginPill = doc.createElement('span');
+  pluginPill.className = 'oasis-form-pill oasis-mono';
+  pluginPill.textContent = state.catalog?.active_plugin || 'sanctuary.oesp';
+  pluginBar.append(pluginLabel, pluginPill);
+
+  const metaGrid = doc.createElement('div');
+  metaGrid.className = 'oasis-create-meta-grid';
+
   const catRow = doc.createElement('label');
-  catRow.className = 'oasis-ref-field';
+  catRow.className = 'oasis-modal-field';
   const catSpan = doc.createElement('span');
   catSpan.textContent = 'Type';
   const catSel = doc.createElement('select');
@@ -958,38 +1033,205 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   catRow.append(catSpan, catSel);
 
   const idRow = doc.createElement('label');
-  idRow.className = 'oasis-ref-field';
+  idRow.className = 'oasis-modal-field';
   const idSpan = doc.createElement('span');
   idSpan.textContent = 'Editor ID';
   const idInp = doc.createElement('input');
   idInp.type = 'text';
   idInp.className = 'oasis-shader-input oasis-mono';
   idInp.dataset.field = 'create-editor-id';
+  idInp.placeholder = 'sanctuary:actor_custom';
   idInp.value = suggestEditorId(currentCat, records, state.catalog?.active_plugin_id || 'sanctuary');
   idRow.append(idSpan, idInp);
 
+  metaGrid.append(catRow, idRow);
+  metaCard.append(pluginBar, metaGrid);
+
   const fieldsHost = doc.createElement('div');
   fieldsHost.className = 'oasis-modal-stack';
-  fieldsHost.style.marginBlock = '10px';
+
+  const errDiv = doc.createElement('div');
+  errDiv.className = 'oasis-form-error';
+  if (state.modalData?.error) {
+    errDiv.textContent = state.modalData.error;
+  } else {
+    errDiv.hidden = true;
+  }
 
   let activeCollector = () => ({ record_type: 'Item', data: {} });
+  const submitCreate = () => {
+    try {
+      const collected = activeCollector();
+      errDiv.hidden = true;
+      void onCreateObject?.({
+        editor_id: idInp.value.trim(),
+        record_type: collected.record_type,
+        data: collected.data,
+      });
+    } catch (err) {
+      errDiv.hidden = false;
+      errDiv.textContent = err.message;
+    }
+  };
 
   const renderCategoryFields = (cat) => {
     fieldsHost.replaceChildren();
     const recordType = ITEM_CLASSES.has(cat) ? 'Item' : cat;
+    let actorSex = 'female';
+    let actorController = 'reflex';
+
     const ta = doc.createElement('textarea');
     ta.className = 'oasis-code-editor';
-    ta.style.minBlockSize = '180px';
-    ta.style.inlineSize = '100%';
     ta.spellcheck = false;
-    ta.value = JSON.stringify(starterTemplateFor(cat, idInp.value), null, 2);
+    const writeJson = (obj) => {
+      ta.value = JSON.stringify(obj, null, 2);
+      teachingBar.refreshHint();
+    };
+    const buildInitial = () =>
+      starterTemplateFor(cat, idInp.value, { sex: actorSex, controller: actorController });
+    ta.value = JSON.stringify(buildInitial(), null, 2);
+
     const teachingBar = attachCodeTeachingBar(doc, {
       recordType,
       textarea: ta,
       records,
       readOnly: false,
     });
-    fieldsHost.append(teachingBar.hintEl, ta, teachingBar.helperEl);
+
+    if (cat === 'Actor') {
+      const actorBar = doc.createElement('div');
+      actorBar.className = 'oasis-create-actor-bar';
+
+      const segGroup = doc.createElement('div');
+      segGroup.className = 'oasis-seg-group';
+      segGroup.setAttribute('role', 'group');
+      segGroup.setAttribute('aria-label', 'Actor Body Preset');
+
+      const presetButtons = [];
+      const syncActorPresets = () => {
+        for (const btn of presetButtons) {
+          const active = btn.dataset.actorPreset === actorSex;
+          btn.classList.toggle('is-active', active);
+          btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        }
+      };
+
+      const applyActorPatch = () => {
+        let cur;
+        try {
+          cur = JSON.parse(ta.value || '{}');
+        } catch {
+          cur = null;
+        }
+        if (!cur || typeof cur !== 'object' || Array.isArray(cur)) {
+          writeJson(buildInitial());
+          return;
+        }
+        const preset = CORE_BODY_PRESETS[actorSex];
+        cur.archetype = cur.archetype || 'humanoid';
+        cur.sex = actorSex;
+        cur.scale = cur.scale ?? 1.0;
+        cur.height_m = preset.height_m;
+        cur.skeleton_path = cur.skeleton_path || CORE_HUMANOID_ASSETS.skeleton_path;
+        cur.anim_rules_path = cur.anim_rules_path || CORE_HUMANOID_ASSETS.anim_rules_path;
+        cur.body_morphs = cloneJson(preset.body_morphs);
+        cur.body_meshes = { ...cloneJson(CORE_HUMANOID_ASSETS.body_meshes), ...(cur.body_meshes || {}) };
+        cur.body_parts = {
+          ...(cur.body_parts || {}),
+          body: cloneJson(preset.body),
+          eyes: cur.body_parts?.eyes || cloneJson(CORE_HUMANOID_ASSETS.eye_part),
+        };
+        cur.mind = { default_posture: 'standing', packages: [], ...(cur.mind || {}), controller: actorController };
+        if (!Array.isArray(cur.starting_outfit)) cur.starting_outfit = [];
+        writeJson(cur);
+      };
+
+      for (const [sexKey, label] of [
+        ['female', 'Female'],
+        ['male', 'Male'],
+      ]) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'oasis-seg-btn';
+        btn.dataset.actorPreset = sexKey;
+        btn.textContent = label;
+        btn.addEventListener('click', () => {
+          actorSex = sexKey;
+          syncActorPresets();
+          applyActorPatch();
+        });
+        presetButtons.push(btn);
+        segGroup.appendChild(btn);
+      }
+      syncActorPresets();
+
+      const ctrlRow = doc.createElement('label');
+      ctrlRow.className = 'oasis-modal-field oasis-create-inline-field';
+      const ctrlSpan = doc.createElement('span');
+      ctrlSpan.textContent = 'Controller';
+      const ctrlSel = doc.createElement('select');
+      ctrlSel.className = 'onboarding-input glass-select oasis-shader-input';
+      ctrlSel.dataset.actorPreset = 'controller';
+      for (const mode of ['reflex', 'program', 'player']) {
+        const opt = doc.createElement('option');
+        opt.value = mode;
+        opt.textContent = mode;
+        opt.selected = mode === actorController;
+        ctrlSel.appendChild(opt);
+      }
+      ctrlSel.addEventListener('change', () => {
+        actorController = ctrlSel.value;
+        applyActorPatch();
+      });
+      ctrlRow.append(ctrlSpan, ctrlSel);
+
+      actorBar.append(segGroup, ctrlRow);
+      fieldsHost.appendChild(actorBar);
+    }
+
+    const jsonBar = doc.createElement('div');
+    jsonBar.className = 'oasis-create-json-bar';
+    const jsonLeft = doc.createElement('div');
+    jsonLeft.className = 'oasis-create-json-status';
+    const jsonTitle = doc.createElement('span');
+    jsonTitle.className = 'oasis-field-muted';
+    jsonTitle.textContent = 'Record Data (JSON)';
+    jsonLeft.append(jsonTitle, teachingBar.hintEl);
+
+    const jsonActions = doc.createElement('div');
+    jsonActions.className = 'oasis-create-json-actions';
+    const fmtBtn = doc.createElement('button');
+    fmtBtn.type = 'button';
+    fmtBtn.className = 'oasis-btn oasis-btn-xs';
+    fmtBtn.textContent = 'Format';
+    fmtBtn.addEventListener('click', () => {
+      try {
+        writeJson(JSON.parse(ta.value || '{}'));
+        errDiv.hidden = true;
+      } catch (err) {
+        errDiv.hidden = false;
+        errDiv.textContent = err.message;
+      }
+    });
+    const resetBtn = doc.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'oasis-btn oasis-btn-xs';
+    resetBtn.textContent = 'Reset';
+    resetBtn.addEventListener('click', () => {
+      errDiv.hidden = true;
+      writeJson(buildInitial());
+    });
+    jsonActions.append(fmtBtn, resetBtn);
+    jsonBar.append(jsonLeft, jsonActions);
+
+    ta.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key === 'Enter' || e.key?.toLowerCase() === 's')) {
+        e.preventDefault();
+        submitCreate();
+      }
+    });
+
+    fieldsHost.append(jsonBar, ta, teachingBar.helperEl);
     activeCollector = () => ({
       record_type: recordType,
       data: JSON.parse(ta.value || '{}'),
@@ -1003,43 +1245,23 @@ function renderObjectCreate(doc, bodyEl, state, { onCreateObject, onClose }) {
   });
   renderCategoryFields(currentCat);
 
-  const errDiv = doc.createElement('div');
-  errDiv.className = 'oasis-form-error';
-  if (state.modalData?.error) {
-    errDiv.textContent = state.modalData.error;
-  } else {
-    errDiv.hidden = true;
-  }
-
   const actions = doc.createElement('div');
-  actions.className = 'oasis-panel-toolbar';
+  actions.className = 'oasis-modal-footer';
   const createBtn = doc.createElement('button');
   createBtn.type = 'button';
   createBtn.className = 'oasis-btn oasis-btn-accent';
   createBtn.dataset.ckAction = 'confirm-create-object';
   createBtn.textContent = 'Create Object';
-  createBtn.addEventListener('click', () => {
-    try {
-      const collected = activeCollector();
-      void onCreateObject?.({
-        editor_id: idInp.value.trim(),
-        record_type: collected.record_type,
-        data: collected.data,
-      });
-    } catch (err) {
-      errDiv.hidden = false;
-      errDiv.textContent = err.message;
-    }
-  });
+  createBtn.addEventListener('click', submitCreate);
 
   const cancelBtn = doc.createElement('button');
   cancelBtn.type = 'button';
   cancelBtn.className = 'oasis-btn';
   cancelBtn.textContent = 'Cancel';
   cancelBtn.addEventListener('click', () => onClose?.());
-  actions.append(createBtn, cancelBtn);
+  actions.append(cancelBtn, createBtn);
 
-  wrap.append(catRow, idRow, fieldsHost, errDiv, actions);
+  wrap.append(metaCard, fieldsHost, errDiv, actions);
   bodyEl.appendChild(wrap);
 }
 

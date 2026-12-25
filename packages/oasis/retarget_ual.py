@@ -163,19 +163,8 @@ CORE_NONCOMBAT_CATALOG: list[dict[str, Any]] = [
     dict(local_id=1833, clip_name="sit_exit", pack="ual1", source="Sitting_Exit", category="Sitting", looping=False),
 ]
 
-# Native full-body Quaternius UAL1/UAL2 Sword & Shield clips (Sanctuary plugin, local_id 1900..1914)
+# Native full-body Quaternius UAL2 Shield combat clips (Sanctuary plugin, local_id 1911..1914)
 SANCTUARY_COMBAT_CATALOG: list[dict[str, Any]] = [
-    dict(local_id=1900, clip_name="sword_idle", pack="ual1", source="Sword_Idle", category="Combat", looping=True),
-    dict(local_id=1901, clip_name="sword_attack", pack="ual1", source="Sword_Attack", category="Combat", looping=False),
-    dict(local_id=1902, clip_name="sword_regular_a", pack="ual2", source="Sword_Regular_A", category="Combat", looping=False),
-    dict(local_id=1903, clip_name="sword_regular_a_rec", pack="ual2", source="Sword_Regular_A_Rec", category="Combat", looping=False),
-    dict(local_id=1904, clip_name="sword_regular_b", pack="ual2", source="Sword_Regular_B", category="Combat", looping=False),
-    dict(local_id=1905, clip_name="sword_regular_b_rec", pack="ual2", source="Sword_Regular_B_Rec", category="Combat", looping=False),
-    dict(local_id=1906, clip_name="sword_regular_c", pack="ual2", source="Sword_Regular_C", category="Combat", looping=False),
-    dict(local_id=1907, clip_name="sword_regular_combo", pack="ual2", source="Sword_Regular_Combo", category="Combat", looping=False),
-    dict(local_id=1908, clip_name="sword_heavy_combo", pack="ual2", source="Sword_Heavy_Combo", category="Combat", looping=False),
-    dict(local_id=1909, clip_name="sword_dash", pack="ual2", source="Sword_Dash", category="Combat", looping=False),
-    dict(local_id=1910, clip_name="sword_block", pack="ual2", source="Sword_Block", category="Combat", looping=False),
     dict(local_id=1911, clip_name="idle_shield_loop", pack="ual2", source="Idle_Shield_Loop", category="Combat", looping=True),
     dict(local_id=1912, clip_name="shield_one_shot", pack="ual2", source="Shield_OneShot", category="Combat", looping=False),
     dict(local_id=1913, clip_name="shield_dash", pack="ual2", source="Shield_Dash", category="Combat", looping=False),

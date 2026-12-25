@@ -7,6 +7,7 @@ Clean-room CC0/MIT character, outfit, and animation pipeline built around the st
 ## Rules
 - **Engine first:** All actor morph weights (`body_morphs`), modular slots (`body_meshes`), physics configs (`cloth_sim`), socket mounts, and animation protocols live in `packages/oasis/engine/` with synthetic tests in `tests/oasis/`. Never hardcode plugin IDs or character paths in engine code.
 - **Keep `packages/` immutable at runtime:** Scratch `.blend` files, gold backups, and inspection renders live under `data/tmp/scratch/`. Ship core base meshes, morph banks, and locomotion animations in `packages/oasis/plugins/core.oesm/` and plugin character/gear content in `data/oasis/plugins/<active_plugin>/`.
+- **Template-Fitted Meshy Hair Pipeline:** Generate orthographic actor templates via `oasis.tools.hair_pipeline`, paint hair directly onto `<actor>_torso_up_front.png`, erase the mannequin leaving only the aligned wig, **present draft 2D images to the user for approval BEFORE generating 3D**, then run `image_to_3d` and `oasis.tools.ingest_meshy_hair` to auto-fit and XPBD-rig (`hair_chain`).
 
 ## Modular VFS Folder Layout (`core.oesm` + `.oesp` Load-Order Additions & Overrides)
 Every Oasis Studio modular asset category lives in VFS under `ASSET_ROOTS` (`meshes`, `animations`, `textures`, `morphs`, ...), so `.oesp` plugins can add new parts/sliders or override `core.oesm` entries cleanly by load order:

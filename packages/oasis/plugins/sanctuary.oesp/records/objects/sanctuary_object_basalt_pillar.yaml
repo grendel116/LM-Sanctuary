@@ -15,8 +15,8 @@ data:
         Si: 15000000
       surface_coat_mg: {}
       pigment_rgb:
-      - 1.0
-      - 1.0
+      - 0.90
+      - 0.94
       - 1.0
       finish_roughness: 0.88
       diffuse_map: textures/architecture/basalt_pillar_d.png

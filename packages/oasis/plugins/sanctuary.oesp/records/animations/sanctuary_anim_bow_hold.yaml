@@ -1,0 +1,10 @@
+record_type: Animation
+local_id: 1908
+editor_id: sanctuary:anim_bow_hold
+data:
+  clip_name: bow_hold
+  category: Combat
+  duration_s: 1.1000
+  looping: true
+  full_body: true
+  clip_path: animations/bow_hold.glb
