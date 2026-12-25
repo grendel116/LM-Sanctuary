@@ -1417,8 +1417,12 @@ class BaseProgramRunner:
             directive_parts.append(f"CODING NOTES:\n{notes_block}")
         if verified_diff:
             directive_parts.append(
-                "VERIFIED WORKSPACE DIFF (ground truth of your actual edits — trust this over memory):\n"
+                "VERIFIED WORKSPACE DIFF (ground truth of your actual edits — trust this over CODING RESULT or memory):\n"
                 f"{verified_diff[:900]}"
+            )
+        elif not is_plan_turn:
+            directive_parts.append(
+                "VERIFIED WORKSPACE DIFF:\n(none — no files were modified in the workspace)"
             )
         directive_parts.append(f"CODING RESULT:\n{facts[:3600]}")
         if is_plan_turn:
@@ -1430,7 +1434,9 @@ class BaseProgramRunner:
         else:
             directive_parts.append(
                 "Present this completed coding result in your normal conversational voice. "
-                "Preserve all technical facts accurately without repeating your previous message."
+                "STRICT RULE: Only claim file edits, added code, or fixes that actually appear in VERIFIED WORKSPACE DIFF. "
+                "If CODING RESULT or CODING NOTES mentions a change that is not in VERIFIED WORKSPACE DIFF (e.g., reverted or not applied), omit it completely. "
+                "Preserve all verified technical facts accurately without repeating your previous message."
             )
         coding_directive = "\n\n".join(directive_parts)
 
